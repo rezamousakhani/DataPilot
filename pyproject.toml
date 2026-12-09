@@ -12,14 +12,16 @@ dependencies = [
     # Exact pins keep local and production installs on the same direct
     # dependencies. The Python bound is 3.12 only; 3.13 and newer are
     # outside the supported runtime. Pandas is pinned because Streamlit
-    # requires it. DuckDB is pinned for the approved analytical engine and
-    # is not used by foundation code.
+    # requires it and the data engine uses it. DuckDB is pinned for the
+    # restricted analytical query engine in datapilot.analysis.
     "duckdb==2.0.1",
     "fastapi==0.165.2",
+    "openpyxl==3.1.5",
     "pandas==3.1.2",
     "pydantic==2.14.4",
     "pydantic-settings==2.16.4",
     "python-dotenv==1.2.4",
+    "python-multipart==0.0.20",
     "streamlit==1.68.0",
     "uvicorn==0.55.0",
 ]

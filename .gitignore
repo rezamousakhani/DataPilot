@@ -8,6 +8,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.pytest_temp/
 .mypy_cache/
 .ruff_cache/
 .coverage
@@ -46,3 +47,6 @@ outputs/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Local AI coding assistant state
+.workbuddy-ai/

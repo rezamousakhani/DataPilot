@@ -7,5 +7,8 @@ from datapilot import __version__
 st.set_page_config(page_title="DataPilot", layout="wide")
 st.title("DataPilot")
 st.caption("Turn business data into clear decisions.")
-st.write(f"Foundation build {__version__}.")
-st.info("Dataset upload and analysis are not available in this version.")
+st.write(f"Build {__version__}.")
+st.info(
+    "The API exposes dataset upload, profiling, and deterministic analysis. "
+    "This workspace UI is not connected to it yet."
+)

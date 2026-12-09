@@ -6,6 +6,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CORE_ROOT = PROJECT_ROOT / "src" / "datapilot" / "core"
 API_ROOT = PROJECT_ROOT / "src" / "datapilot" / "api"
+ANALYSIS_ROOT = PROJECT_ROOT / "src" / "datapilot" / "analysis"
 FRONTEND = PROJECT_ROOT / "frontend" / "streamlit_app.py"
 
 
@@ -33,3 +34,24 @@ def test_api_does_not_import_streamlit() -> None:
 
 def test_frontend_does_not_import_fastapi() -> None:
     assert "fastapi" not in _imported_roots(FRONTEND)
+
+
+def test_analysis_stays_free_of_adapters_and_model_clients() -> None:
+    """The calculation path must never depend on an HTTP framework or an LLM."""
+
+    forbidden = {"fastapi", "streamlit", "openai", "anthropic", "requests", "httpx"}
+    for path in ANALYSIS_ROOT.rglob("*.py"):
+        assert _imported_roots(path).isdisjoint(forbidden), path
+
+
+def test_analysis_does_not_import_api_or_schemas() -> None:
+    """Domain code must not depend on the HTTP adapter or HTTP shapes."""
+
+    forbidden = {"datapilot.api", "datapilot.schemas"}
+    for path in ANALYSIS_ROOT.rglob("*.py"):
+        imported = {
+            node.module
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.ImportFrom) and node.module
+        }
+        assert imported.isdisjoint(forbidden), path
