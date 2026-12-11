@@ -1,18 +1,18 @@
 # DataPilot architecture
 
-DataPilot is a modular monolith. The data and analysis domains own ingestion, profiling, and computation. FastAPI and Streamlit are adapters around those domains. Phase 1 established package boundaries, configuration, and process safety; Phase 2 added ingestion, profiling, and temporary session storage; Phase 3 adds a deterministic analysis engine that turns validated plans into bounded DuckDB queries.
+DataPilot is a modular monolith. Phase 1 established configuration, safe logging, and package boundaries; Phase 2 added ingestion, profiling, and temporary sessions; Phase 3 added restricted deterministic analysis; Phase 4 adds optional AI planning, verified explanation, and `/ask` orchestration. Data and analysis own computation. FastAPI owns HTTP orchestration. The Streamlit placeholder is not integrated with the API.
 
 ## Modules
 
 | Module | Responsibility | May import |
 | --- | --- | --- |
 | `datapilot.core` | Settings, application errors, structured logging, secret redaction | Pydantic and the standard library |
-| `datapilot.api` | HTTP adapter, health/dataset/analysis routes, client-safe error responses | `datapilot.core`, `datapilot.data`, `datapilot.analysis`, `datapilot.schemas`, FastAPI |
+| `datapilot.api` | HTTP adapter, health/dataset/analysis/plan/ask routes, lifespan and safe errors | Core, data, analysis, AI, schemas, FastAPI |
 | `datapilot.data` | Safe CSV/XLSX ingestion, column typing, Pandas profiling, isolated temporary dataset sessions | `datapilot.core`, Pandas, openpyxl |
 | `datapilot.analysis` | Analysis plan schema, plan validation, restricted query compilation, bounded execution, structured results | `datapilot.core`, `datapilot.data`, Pandas, DuckDB |
-| `datapilot.schemas` | Pydantic HTTP response shapes for dataset endpoints | Pydantic |
+| `datapilot.schemas` | Strict AI envelopes/claims and public HTTP contracts | Pydantic, analysis contracts |
 | `frontend` | Workspace UI adapter | `datapilot` metadata, Streamlit |
-| Future `ai`, `visualization`, `reports` | Product capabilities added in later phases | `datapilot.core`, `datapilot.analysis` and their own libraries. They must not import Streamlit. |
+| `datapilot.ai` | Provider, planning context/service, bounded explanation, validation and rendering | Core, profiling, analysis contracts/compiler, schemas; httpx only in `openai_provider.py` |
 
 The API and the UI must not become two places that calculate results. Profiling lives in `datapilot.data.profiling`; analysis lives in `datapilot.analysis`. Adapters call these modules or use the API.
 
@@ -22,7 +22,7 @@ The API and the UI must not become two places that calculate results. Profiling 
 
 - Python 3.12 is the only supported interpreter. Dependencies are exact pins in `pyproject.toml` and are installed into `.venv`.
 - Pandas provides ingestion, profiling, and column typing. DuckDB executes analysis queries. Neither is reachable from `datapilot.core`.
-- Settings come from the environment and an optional `.env` file. `OPENAI_API_KEY` is a `SecretStr`. Serialization reports only whether it is set. No code reads it yet.
+- Settings come from the environment and an optional `.env` file. AI defaults off and requires a key when enabled. `OPENAI_API_KEY` is a `SecretStr`; serialization reports only set/unset. Only the API lifespan extracts it to construct the provider. Detailed environment defaults are in README and `.env.example`.
 - Logs are single-line JSON. The formatter redacts bearer tokens, `sk-` keys, and assignments to secret-like names.
 - `DataPilotError` responses contain an error code and a message. They do not include tracebacks.
 - Datasets are stored only under the configured temporary application directory, in unpredictable UUID session directories. Expiration cleanup removes only safe direct-child directories with DataPilot-managed contents; unknown files, links, and paths outside the canonical root are not traversed. Uploaded names never form storage paths. Invalid or incomplete managed session directories are cleaned up; invalid metadata is not exposed to clients.
@@ -53,7 +53,7 @@ AnalysisPlan (Pydantic)
 
 ### Why the plan is not a query language
 
-The plan has no expression tree, no raw SQL field, no function name chosen by the caller, and no free-form predicate. Every field is a closed enum, a bounded list, or a column reference. A plan produced by a language model can therefore be validated without trusting it, which is the property Phase 3 needs before any AI layer is added.
+The plan has no expression tree, raw SQL field, arbitrary function, or free-form predicate. Every field is a closed enum, bounded list, column reference, or typed filter value. Model plans are untrusted and must pass both shape and dataset-aware validation. The analysis engine repeats dataset validation, so AI does not widen the query surface.
 
 ### Compilation guarantees
 
@@ -97,6 +97,74 @@ SQL three-valued logic is preserved and documented rather than hidden:
 
 ## Process model
 
-Run Uvicorn and Streamlit as separate local processes. They do not share state. Uploaded datasets live temporarily in the API process session store. Streamlit will send files and questions to the API and render the API's computed results.
+Run exactly one Uvicorn worker. Streamlit is a separate placeholder process and shares no dataset state with the API. Session locks, AI capacity, and analysis capacity are process-local. This is not an authenticated multi-tenant deployment; unguessable dataset IDs prevent accidental cross-selection, not unauthorized access by someone who knows an ID.
 
-When an AI layer is added, it will receive a schema and locally computed profile statistics, then return a validated plan. It will not receive raw datasets, and its output will not be executed as Python or unrestricted SQL. The analysis engine already accepts only validated plans, so the AI layer cannot widen the query surface.
+## Phase 4 request flow
+
+```text
+POST /datasets/{id}/ask {question}
+  → load one dataset frame                              session_store
+  → describe/profile locally; bounded allowlist JSON    ai/context
+  → planning system + untrusted user message            ai/prompts
+  → shared provider; strict Planned/Unsupported parse   ai/planning
+  → dataset-aware validate_plan                         analysis/validation
+  → Unsupported: return 200, no execution/explanation
+  → validated plan + same frame                         analysis/engine
+  → AnalysisResult (locally computed values)
+  → bounded result projection                           ai/explanation_context
+  → separate explanation prompt + same provider         ai/explanation_service
+  → strict ExplanationDraft (1–8 references only)
+  → explain(draft, original result, ordering,
+            payload=the exact projection sent)          ai/explanation
+  → deterministic RenderedExplanation
+  → AskAnswered with value-free AskPlan/AskAnalysis      API adapter
+```
+
+`/plan` stops after planning and returns the existing full executable plan (including filter values), or an enumerated unsupported outcome. `/analysis` accepts an explicit plan and retains the Phase 3 `AnalysisResult` response, including compiler SQL with placeholders. `/ask` returns an answered or unsupported discriminated union. Its plan summary removes filter values; its analysis omits dataset ID and execution internals. Neither AI route accepts SQL/code or adds an engine. Blocking provider, storage, and execution calls run off the event loop.
+
+### Module responsibilities and lifecycle
+
+- `ChatProvider` is a tiny protocol returning immutable `ProviderResult`. Only `openai_provider.py` imports httpx; no vendor SDK is used.
+- `PlanningService` profiles locally, builds bounded context, invokes the provider once, strictly parses, and validates. It does not execute or repair a plan.
+- `ExplanationService` receives the original question, validated plan, and computed result. It builds the payload once and passes that same mapping to `explain` with `compiler.effective_ordering(plan)`; it performs no statistics or execution.
+- Services never import FastAPI, storage, or the analysis engine. Analysis never imports AI, HTTP adapters, or response schemas. Boundary tests enforce this separation.
+- Lifespan creates one provider only when AI is enabled, shares it and one bounded semaphore across planning/explanation, starts cleanup, and closes the owned client on shutdown or failed initialization. Borrowed clients in isolated provider tests remain caller-owned.
+- The application explicitly sets zero provider retries. Services never retry; `ai_plan_attempts` is a reserved, unused compatibility setting. The standalone provider's optional retry support remains tested independently.
+- HTTP responses are streamed and decoded under a 1 MiB byte ceiling before JSON parsing. Error and redirect bodies are closed without being read. The owned client does not follow redirects. Timeout exceptions and malformed/deeply nested responses become content-free application errors.
+- Planning/explanation share at most two slots by default; saturation returns 503 rather than queuing. Analysis separately defaults to two leases held until workers terminate. No semaphore is released merely because an awaiting request is cancelled while the worker is still running.
+
+The dataset frame is loaded once per `/ask`. Planning and execution see the same in-memory snapshot; a session deleted or expired after loading does not invalidate that in-flight frame. New requests must still find a live session. The frame can remain resident while planning waits, so upstream request/rate limits are required in addition to the application slot limits.
+
+### Context, payload, and privacy
+
+Planning context contains schema, counts, missing percentages, optional distinct counts, and rounded mean/std when the minimum row threshold is met. It excludes preview rows, frequent values, and raw profiles. To fit its byte cap, the builder drops statistics, then distinct counts, then whole columns; identifiers are not shortened. Dataset-aware plan validation still uses the full schema.
+
+Explanation context allowlists operation, counts, exact output names, grouping, value-free indexed filters, engine truncation/row limit, and a bounded prefix of computed rows. It excludes generated SQL, parameters, provider data, dataset identity, and evidence prose. `share_aggregate_results=false` withholds all result rows from the provider, not the response to the caller. Questions, column names, grouping, and counts are still shared. Group labels in computed rows may be sensitive; this policy is not anonymization.
+
+JSON uses fixed insertion order, compact separators, no NaN, ordinary UTF-8, and JSON escapes for lone surrogate code units. The byte budget is `len(serialize_context(payload).encode("utf-8"))` for exactly the JSON embedded in the prompt, not Python character count or the whole prompt envelope. Retained rows keep their original indices; no identifier is truncated. Mandatory metadata that cannot fit raises `ValueError`, which the service converts to fallback without a provider call.
+
+`engine_truncated` means the engine returned only a prefix of its complete query result. `payload_truncated` means fewer than all returned rows are shared. `omission_reason` independently records none, row_limit, byte_limit, or aggregates_not_shared. These do not change result coordinates or imply withheld data is evidence.
+
+### Claim validation and rendering
+
+`ExplanationDraft` rejects unknown fields, coercion, model prose/values, and more than eight claims. Supported kinds are cell, displayed/global min/max, count, and filter. Validation always reads values from the original result, never the payload's copy.
+
+Supplying `payload` gates both row and column membership. Declared output columns intersect each shared row's keys, duplicate/malformed coordinates fail closed, and a withheld-row policy exposes nothing. The service always supplies the exact payload; omitting it is retained only for backward-compatible local Step 9 callers. Counts and filters remain available because the builder never omits that mandatory metadata.
+
+Global claims additionally require the claimed column in every returned row's exposure. Partial payloads cannot bypass this rule using ordering. For a fully exposed but engine-truncated result, a global claim still needs row zero, the claimed column as the leading compiler order term, matching direction, and a non-null value; available rows are checked as well. Displayed extrema are checked against all returned result rows, so a visible local maximum that is not the returned maximum is rejected. Multi-row comparisons are numeric only to avoid Python/database collation differences. The explanation prompt is deliberately more conservative about global claims than this local ordering proof.
+
+Column labels visibly escape Cc/Cf/Zl/Zp/Cs code points and double literal backslashes, then double embedded identifier quotes; distinct labels remain distinct. Value tokens normalize unprintable characters and bound string display to 120 characters. Labels and statements are not truncated: statements exceeding 440 characters are rejected. Whole statements are assembled under the 4000-character final contract, keeping text and accepted claims synchronized.
+
+### Errors and guarantees
+
+Unsupported planning short-circuits with HTTP 200. Invalid requests/planning contracts never execute. Planning/provider failures use existing AI error codes; execution failures use analysis error codes. Unknown sessions/invalid IDs retain 404/400. Unexpected execution exceptions on `/ask` produce a content-free `analysis_execution_failed` error, not private exception text.
+
+Explanation provider failure, invalid JSON/drafts, unrenderable or unexposed claims, and unbuildable payloads degrade to truthful deterministic fallback over the computed counts, returning the analysis with HTTP 200. Capacity and disabled/request errors are explicit 503/422, not provider-failure fallback. That is deliberate: an exhausted AI slot is an operational, retryable condition rather than an explanation failure, so `/ask` keeps it visible instead of masking saturation behind a 200 response, even when analysis has already completed. No raw upstream body, credential, or model prose is logged or returned. Application logging redacts known secret patterns; deployment-level HTTP/debug logging remains an operator responsibility.
+
+Injection can affect relevance (which valid plan the model selects), but cannot supply arbitrary SQL/Python, bypass the closed analysis contract, invent rendered values, or cite hidden coordinates. Consumers must display API strings as text, not trusted HTML.
+
+### Deployment and verification limits
+
+This repository is suitable for the documented trusted, single-worker deployment only. It has no authentication, tenant ownership enforcement, distributed coordination, external rate limiter, reverse-proxy policy, or live-provider certification. Production operators must supply access control, TLS, request/rate limits, storage quotas, and egress policy; provider URLs are operator-controlled and may use HTTP for local testing. HTTP timeouts are operation/inactivity bounds, not an end-to-end SLA. Pandas preprocessing and response decompression are not hard process-memory quotas. Group-by ties with a non-unique explicit ordering retain the existing Phase 3 limitation; top-N appends deterministic tie-breakers.
+
+Tests use controlled external providers/transports while running real internal schema validation, deterministic analysis, payload construction, and rendering. Schema, provider, planning, explanation, API, security, boundary, dataset, and concurrency suites run offline. Windows link-dependent skips and the existing TestClient deprecation warning are reported, not hidden. No new frontend, forecasting, or reporting capability is implemented in Phase 4.

@@ -2,7 +2,7 @@
 
 Turn business data into clear decisions.
 
-DataPilot is a professional workspace for business users, managers, and analysts. This repository contains the Phase 1 foundation, the Phase 2 data engine, and the Phase 3 deterministic analysis engine: application settings, safe logging, FastAPI health/dataset/analysis endpoints, temporary dataset sessions, Pandas-based profiling, a restricted DuckDB query engine, a Streamlit entry point, and tests. There is no AI integration yet; every number the platform reports is computed by Pandas or DuckDB.
+DataPilot turns questions about uploaded business data into validated analysis plans, deterministic results, and verified explanations. Phases 1–4 implement settings and safe logging, bounded CSV/XLSX ingestion and temporary sessions, a restricted DuckDB analysis engine, and optional AI planning and explanation behind FastAPI. Pandas and DuckDB compute the data values; the model selects operations and claim coordinates, never numerical answers. The Streamlit entry point remains a placeholder.
 
 The supported runtime is Python 3.12. Install and run everything from the project virtual environment.
 
@@ -24,7 +24,7 @@ Optional shell activation:
 
 If activation is blocked by execution policy, keep calling `.\.venv\Scripts\python.exe` directly. Do not install these packages into the global Python environment.
 
-Copy `.env.example` to `.env` only when you need local overrides. Leave `OPENAI_API_KEY` empty until a later phase needs it. Do not commit `.env`.
+Copy `.env.example` to `.env` only when you need local overrides. AI is disabled by default. To enable it, set `DATAPILOT_AI_ENABLED=true` and a non-blank `OPENAI_API_KEY`; optionally configure `OPENAI_BASE_URL` for an OpenAI-compatible provider. Never commit `.env` or credentials. Install instructions are for deployment setup, not a requirement to upgrade an existing verified environment.
 
 ## Run
 
@@ -58,9 +58,62 @@ Uploads are staged in random, temporary session directories and are never retain
 | `GET` | `/datasets/{dataset_id}/profile` | Column statistics, duplicates, correlations |
 | `GET` | `/datasets/{dataset_id}/schema` | Column names with analysis kinds (`numeric`, `datetime`, `boolean`, `string`) |
 | `POST` | `/datasets/{dataset_id}/analysis` | Run one deterministic analysis plan |
+| `POST` | `/datasets/{dataset_id}/plan` | Ask a question; returns a validated plan or an explicit refusal (AI only, never executes) |
+| `POST` | `/datasets/{dataset_id}/ask` | Ask a question; plans, executes, and returns a verified explanation (AI only) |
 | `DELETE` | `/datasets/{dataset_id}` | Delete the session immediately |
 
+Both AI routes are registered regardless of configuration; when AI is disabled they return `503 ai_disabled` before dataset access. `/ask` executes only a dataset-validated plan. Its analysis values and explanation text come from the deterministic engine and renderer, not model arithmetic. Its `plan` is a public summary with value-free filter descriptions, not an executable plan; `/plan` retains the full executable plan contract.
+
 Metadata `columns[].data_type` reports the stored Pandas dtype. Use `/schema` for the coarse analysis kind that plan validation actually enforces.
+
+## AI planning and explanation
+
+Supported workflow: upload → ask a question → validated plan → deterministic analysis → verified explanation. `/ask` loads one snapshot and uses it throughout; expiration or deletion after loading does not change that in-flight snapshot.
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:8000/datasets/<dataset_id>/ask" `
+  -H "Content-Type: application/json" `
+  -d '{"question":"How many rows are there?"}'
+```
+
+- `/plan`: request `{"question":"..."}`; success `{"status":"planned","plan":{...}}`, or `{"status":"unsupported","reason_code":"..."}`. It never executes. The returned plan includes filter values needed for execution; treat it as sensitive.
+- `/analysis`: accepts an explicit `AnalysisPlan` and returns `AnalysisResult`. Its existing traceability contract includes compiler SQL with placeholders, never bound parameters.
+- `/ask`: same question request; success `{"status":"answered","plan":{...},"analysis":{...},"explanation":{...}}`, or the same unsupported shape. The plan summary removes filter values. Analysis includes counts, result rows, grouping, value-free filters, `truncated`, `row_limit`, evidence, and limitations; it omits dataset ID and the entire execution block (SQL, parameter count, duration).
+- Explanation is `{"text":"Analysis result:\n...","source":"ai_assisted","verified":true,"claims":[...]}`. On unusable output or provider failure it is `source: "deterministic_fallback"` with an empty claim list; the analysis still returns HTTP 200.
+- Unsupported codes: `unsupported_operation`, `ambiguous_question`, `insufficient_dataset_context`, `unsupported_data_type`. Unsupported outcomes never execute or call the explanation model.
+
+Planning receives the question, column metadata, and allowlisted rounded profile statistics; it receives no preview rows, frequent values, or full profile. Explanation receives counts, grouping, value-free filter descriptions, and a bounded prefix of computed result rows. **These computed rows can contain sensitive group labels.** `DATAPILOT_AI_SHARE_AGGREGATE_RESULTS=false` withholds all result rows from the provider, but does not suppress the locally returned analysis. Questions and column names are still sent. Review the provider's data policy before enabling AI.
+
+The model returns 1–8 claims: `cell`, `displayed_max/min`, `global_max/min`, `count`, or `filter`. No model prose or value field is accepted. The exact payload sent is required at validation: omitted rows, unavailable columns, and withheld rows cannot be cited. Global claims require all returned coordinates for that column to be shared; engine-truncated global claims additionally require a non-null first row and matching compiler ordering. The prompt is more conservative and asks the model not to propose global claims for any partial view. Displayed extrema are checked against **all returned result rows**, not just the shared prefix.
+
+Payload limits use compact JSON's final UTF-8 byte length. Original row indices and column names are never shortened or renumbered; lone surrogates are JSON-escaped for transport. Engine truncation and payload omission are separate flags. Metadata that cannot fit fails closed to a deterministic explanation. Column labels use injective visible escaping, including doubled literal backslashes; statements over 440 characters are rejected whole, and final explanation text is bounded to 4000 characters.
+
+### AI configuration
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `DATAPILOT_AI_ENABLED` | `false` | Enable both AI endpoints; requires a key |
+| `DATAPILOT_AI_MODEL` | `gpt-4o-mini` | Configured provider model |
+| `OPENAI_API_KEY` | empty | Secret credential; settings serialize only set/unset |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Operator-controlled http(s) base URL; no embedded credentials/query/fragment |
+| `DATAPILOT_AI_TIMEOUT_SECONDS` | 20 | HTTP operation timeout, maximum 120 seconds |
+| `DATAPILOT_AI_MAX_QUESTION_CHARS` | 500 | Question cap, allowed 1–5000; schema hard cap 5000 |
+| `DATAPILOT_AI_MAX_CONTEXT_BYTES` | 16384 | Planning context UTF-8 cap, allowed 1024–131072 |
+| `DATAPILOT_AI_MAX_OUTPUT_TOKENS` | 800 | Token limit requested from provider, allowed 1–8192 |
+| `DATAPILOT_AI_MAX_EXPLANATION_ROWS` | 25 | Shared result-row cap, allowed 0–200 |
+| `DATAPILOT_AI_MAX_EXPLANATION_BYTES` | 8192 | Explanation JSON UTF-8 cap, allowed 1024–65536 |
+| `DATAPILOT_AI_MAX_CONCURRENT_REQUESTS` | 2 | Shared planning/explanation slots per process, allowed 1–16 |
+| `DATAPILOT_AI_MIN_ROWS_FOR_NUMERIC_STATS` | 5 | Suppress planning mean/std below this source-row count |
+| `DATAPILOT_AI_SHARE_AGGREGATE_RESULTS` | `true` | Allow sharing bounded computed result rows |
+| `DATAPILOT_AI_PLAN_ATTEMPTS` | 2 | Reserved compatibility setting; currently unused, does not enable retries |
+
+One lifespan-owned HTTP client is shared by planning and explanation and closed at shutdown or initialization failure. The application explicitly disables provider retries and services never retry or repair model output. The standalone provider class retains its separately tested optional retry support. Provider responses are streamed under a 1 MiB decoded-byte ceiling; error/redirect bodies are discarded without reading. Redirects are not followed by the application-owned client.
+
+### AI errors and limitations
+
+Request/schema errors return sanitized HTTP 422; unknown sessions return 404 and malformed IDs 400. Planning errors use `ai_response_invalid` (502), `ai_provider_error` (502), `ai_timeout` (504), or `ai_plan_unusable` (422). Expected analysis errors keep the established analysis codes. AI slot saturation returns `503 ai_capacity_reached`, including when explanation cannot acquire a slot after computation; it is not a provider-failure fallback. Generic execution failures on `/ask` use a content-free `analysis_execution_failed` response.
+
+Model relevance and interpretation are not guaranteed: an injection can influence which **valid** plan is chosen, but cannot widen the executable vocabulary or bypass validation. Numeric extreme comparisons are supported; mixed-type/text/date multi-row extrema may be rejected. There is no authentication, tenant authorization, provider live-service certification, or SLA. Run one worker behind trusted access controls; configure TLS/egress allowlists, upstream request limits, OS quotas, and external rate limiting before deployment. HTTP timeouts are not a hard end-to-end deadline (a slow trickle can extend a response). Clients must render labels and explanation as text, not trusted HTML. The frontend does not yet use this workflow.
 
 ## Analysis
 
@@ -137,7 +190,7 @@ Plans with unknown operations, extra fields, negative or oversized limits, unkno
 
 ### Result shape
 
-Every response includes `operation`, `columns_used`, `group_by`, `date_grouping`, `filters_applied`, `source_row_count`, `matched_row_count`, `result_row_count`, `rows`, `execution`, `evidence`, and `limitations`. `evidence` states how the number was produced. Each `filters_applied` entry contains only `column` and `operator` — never the filter value.
+Every `/analysis` response includes `operation`, `columns_used`, `group_by`, `date_grouping`, `filters_applied`, `source_row_count`, `matched_row_count`, `result_row_count`, `rows`, `execution`, `evidence`, and `limitations`. `evidence` states how the number was produced. Each `filters_applied` entry contains only `column` and `operator` — never the filter value.
 
 `execution` contains the generated SQL, `parameter_count`, `duration_ms`, `row_limit`, and `truncated`. `duration_ms` covers the whole operation, including the matching-row count.
 
@@ -157,7 +210,7 @@ Every response includes `operation`, `columns_used`, `group_by`, `date_grouping`
 
 ### Analysis limitations
 
-- Null inputs are ignored by SQL aggregates; an aggregate over only null values is reported as `null`, never as `0`.
+- Null inputs are ignored by SQL aggregates. Non-count aggregates over only null values return `null`; `COUNT` and `COUNT(DISTINCT ...)` return zero when no values qualify.
 - Non-finite numeric values in the data (`NaN`, `infinity`) are treated as missing, matching how they are serialized. A non-finite value is never returned in a result.
 - Missing-value analysis counts null cells. Empty strings are not treated as missing.
 - There is no forecasting, imputation, outlier removal, or statistical inference.
@@ -196,9 +249,9 @@ The HTTP request limit includes only the configured multipart allowance beyond t
 If pytest cannot clean up its temporary directory on Windows, use a project-local base directory:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest --basetemp=.pytest_temp
+.\.venv\Scripts\python.exe -m pytest --basetemp=.pytest_temp/verification -p no:cacheprovider
 ```
 
 ## Layout
 
-`src/datapilot/core` holds settings, errors, and logging. `src/datapilot/data` holds ingestion, profiling, and temporary sessions. `src/datapilot/analysis` holds the plan schema, validation, restricted compiler, and execution engine. `src/datapilot/api` is the FastAPI adapter. `src/datapilot/schemas` holds HTTP response shapes. `frontend/streamlit_app.py` is the Streamlit adapter. See [docs/architecture.md](docs/architecture.md) for the dependency boundaries.
+`src/datapilot/core` holds settings, errors, and logging. `src/datapilot/data` holds ingestion, profiling, and temporary sessions. `src/datapilot/analysis` holds the plan schema, validation, restricted compiler, and execution engine. `src/datapilot/ai` holds the provider, secure planning context, separate prompts/services, bounded explanation payload, claim validation, and rendering. `src/datapilot/api` is the FastAPI orchestration adapter. `src/datapilot/schemas` holds strict AI and HTTP contracts. `frontend/streamlit_app.py` is the Streamlit adapter. See [docs/architecture.md](docs/architecture.md) for the dependency boundaries.

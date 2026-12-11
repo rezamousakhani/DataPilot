@@ -7,6 +7,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CORE_ROOT = PROJECT_ROOT / "src" / "datapilot" / "core"
 API_ROOT = PROJECT_ROOT / "src" / "datapilot" / "api"
 ANALYSIS_ROOT = PROJECT_ROOT / "src" / "datapilot" / "analysis"
+AI_ROOT = PROJECT_ROOT / "src" / "datapilot" / "ai"
 FRONTEND = PROJECT_ROOT / "frontend" / "streamlit_app.py"
 
 
@@ -21,8 +22,19 @@ def _imported_roots(path: Path) -> set[str]:
     return roots
 
 
+def _imported_modules(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module)
+    return modules
+
+
 def test_core_stays_free_of_adapters_and_engines() -> None:
-    forbidden = {"fastapi", "streamlit", "duckdb", "pandas", "openai"}
+    forbidden = {"fastapi", "streamlit", "duckdb", "pandas", "openai", "httpx"}
     for path in CORE_ROOT.rglob("*.py"):
         assert _imported_roots(path).isdisjoint(forbidden)
 
@@ -55,3 +67,60 @@ def test_analysis_does_not_import_api_or_schemas() -> None:
             if isinstance(node, ast.ImportFrom) and node.module
         }
         assert imported.isdisjoint(forbidden), path
+
+
+def test_ai_stays_free_of_adapters_storage_and_engines() -> None:
+    """The AI layer may use profiling, analysis contracts, and schemas only."""
+
+    forbidden_roots = {
+        "fastapi",
+        "streamlit",
+        "duckdb",
+        "openai",
+        "anthropic",
+        "requests",
+    }
+    forbidden_modules = {
+        "datapilot.api",
+        "datapilot.analysis.engine",
+        "datapilot.data.session_store",
+    }
+    for path in AI_ROOT.rglob("*.py"):
+        roots = _imported_roots(path)
+        assert roots.isdisjoint(forbidden_roots), path
+        if path.name != "openai_provider.py":
+            assert "httpx" not in roots, path
+        for module in _imported_modules(path):
+            for forbidden in forbidden_modules:
+                assert module != forbidden, (path, module)
+                assert not module.startswith(forbidden + "."), (path, module)
+
+
+def test_analysis_does_not_import_the_ai_layer() -> None:
+    for path in ANALYSIS_ROOT.rglob("*.py"):
+        for module in _imported_modules(path):
+            assert module != "datapilot.ai", path
+            assert not module.startswith("datapilot.ai."), path
+
+
+def test_explanation_service_does_not_execute_or_fetch() -> None:
+    """The service orchestrates contracts only: no engine, no store, no HTTP."""
+
+    path = AI_ROOT / "explanation_service.py"
+    assert path.exists()
+    modules = _imported_modules(path)
+    forbidden = {
+        "datapilot.analysis.engine",
+        "datapilot.data.session_store",
+        "datapilot.api",
+        "fastapi",
+        "httpx",
+        "openai",
+        "duckdb",
+        "pandas",
+        "streamlit",
+    }
+    for module in modules:
+        for prefix in forbidden:
+            assert module != prefix, (path, module)
+            assert not module.startswith(prefix + "."), (path, module)

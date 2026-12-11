@@ -4,7 +4,13 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_serializer
+from pydantic import (
+    Field,
+    SecretStr,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -118,6 +124,74 @@ class Settings(BaseSettings):
         le=32,
         validation_alias="DATAPILOT_MAX_CONCURRENT_ANALYSES",
     )
+    ai_enabled: bool = Field(
+        default=False,
+        validation_alias="DATAPILOT_AI_ENABLED",
+    )
+    ai_model: str = Field(
+        default="gpt-4o-mini",
+        min_length=1,
+        max_length=128,
+        validation_alias="DATAPILOT_AI_MODEL",
+    )
+    ai_timeout_seconds: float = Field(
+        default=20.0,
+        gt=0,
+        le=120,
+        validation_alias="DATAPILOT_AI_TIMEOUT_SECONDS",
+    )
+    ai_max_question_chars: int = Field(
+        default=500,
+        ge=1,
+        le=5000,
+        validation_alias="DATAPILOT_AI_MAX_QUESTION_CHARS",
+    )
+    ai_max_context_bytes: int = Field(
+        default=16384,
+        ge=1024,
+        le=131072,
+        validation_alias="DATAPILOT_AI_MAX_CONTEXT_BYTES",
+    )
+    ai_max_output_tokens: int = Field(
+        default=800,
+        ge=1,
+        le=8192,
+        validation_alias="DATAPILOT_AI_MAX_OUTPUT_TOKENS",
+    )
+    ai_plan_attempts: int = Field(
+        default=2,
+        ge=1,
+        le=3,
+        validation_alias="DATAPILOT_AI_PLAN_ATTEMPTS",
+    )
+    ai_max_explanation_rows: int = Field(
+        default=25,
+        ge=0,
+        le=200,
+        validation_alias="DATAPILOT_AI_MAX_EXPLANATION_ROWS",
+    )
+    ai_max_explanation_bytes: int = Field(
+        default=8192,
+        ge=1024,
+        le=65536,
+        validation_alias="DATAPILOT_AI_MAX_EXPLANATION_BYTES",
+    )
+    ai_max_concurrent_requests: int = Field(
+        default=2,
+        ge=1,
+        le=16,
+        validation_alias="DATAPILOT_AI_MAX_CONCURRENT_REQUESTS",
+    )
+    ai_min_rows_for_numeric_stats: int = Field(
+        default=5,
+        ge=2,
+        le=100,
+        validation_alias="DATAPILOT_AI_MIN_ROWS_FOR_NUMERIC_STATS",
+    )
+    ai_share_aggregate_results: bool = Field(
+        default=True,
+        validation_alias="DATAPILOT_AI_SHARE_AGGREGATE_RESULTS",
+    )
     openai_api_key: SecretStr = Field(
         default_factory=lambda: SecretStr(""),
         validation_alias="OPENAI_API_KEY",
@@ -130,6 +204,20 @@ class Settings(BaseSettings):
     @field_serializer("openai_api_key", when_used="always")
     def _mask_openai_api_key(self, value: SecretStr) -> str:
         return "set" if value.get_secret_value() else "unset"
+
+    @field_validator("ai_model")
+    @classmethod
+    def _require_non_blank_model(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("ai_model must not be blank")
+        return stripped
+
+    @model_validator(mode="after")
+    def _require_key_when_ai_enabled(self) -> "Settings":
+        if self.ai_enabled and not self.openai_api_key.get_secret_value().strip():
+            raise ValueError("ai_enabled requires OPENAI_API_KEY to be set")
+        return self
 
 
 def get_settings() -> Settings:

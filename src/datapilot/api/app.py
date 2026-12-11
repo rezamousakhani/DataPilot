@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import logging
+import threading
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, Request
@@ -10,9 +11,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from datapilot import __version__
+from datapilot.ai.explanation_service import ExplanationService
+from datapilot.ai.openai_provider import OpenAICompatibleProvider
+from datapilot.ai.planning import PlanningService
 from datapilot.analysis.engine import AnalysisEngine
 from datapilot.api.health import router as health_router
 from datapilot.api.middleware import RequestBodyLimitMiddleware
+from datapilot.api.routes.ai import router as ai_router
 from datapilot.api.routes.analysis import router as analysis_router
 from datapilot.api.routes.datasets import router as datasets_router
 from datapilot.core.errors import DataPilotError
@@ -145,27 +150,81 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     dataset_store = DatasetSessionStore(current)
     analysis_engine = AnalysisEngine(current)
 
+    # The provider is created and closed only by the lifespan below. Tests
+    # replace ``OpenAICompatibleProvider`` in this module with a fake factory.
+    provider: OpenAICompatibleProvider | None = None
+
+    def _close_provider() -> None:
+        nonlocal provider
+        owned = provider
+        provider = None
+        if owned is not None:
+            try:
+                owned.close()
+            except Exception:
+                logger.error("AI planning provider did not close cleanly.")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        nonlocal provider
+        cleanup_task: asyncio.Task[None] | None = None
+
+        if current.ai_enabled:
+            try:
+                provider = OpenAICompatibleProvider(
+                    base_url=current.openai_base_url,
+                    api_key=current.openai_api_key.get_secret_value(),
+                    model=current.ai_model,
+                    timeout_seconds=current.ai_timeout_seconds,
+                    max_retries=0,
+                )
+                # One process-wide AI budget, not one budget per pipeline stage.
+                slots = threading.BoundedSemaphore(current.ai_max_concurrent_requests)
+                _app.state.planning_service = PlanningService(
+                    current, provider, slots=slots
+                )
+                _app.state.explanation_service = ExplanationService(
+                    current, provider, slots=slots
+                )
+            except Exception:
+                _close_provider()
+                logger.error("AI planning provider could not be initialized.")
+                raise RuntimeError(
+                    "AI planning provider could not be initialized."
+                ) from None
+        else:
+            _app.state.planning_service = None
+            _app.state.explanation_service = None
+
         try:
-            await _cleanup_in_thread(dataset_store)
-        except Exception:
-            logger.error("Initial dataset session cleanup failed; startup aborted.")
-            raise RuntimeError("Initial dataset session cleanup failed.") from None
-        cleanup_task = asyncio.create_task(
-            _cleanup_sessions_periodically(
-                dataset_store,
-                current.dataset_cleanup_interval_seconds,
+            try:
+                await _cleanup_in_thread(dataset_store)
+            except Exception:
+                logger.error("Initial dataset session cleanup failed; startup aborted.")
+                raise RuntimeError(
+                    "Initial dataset session cleanup failed."
+                ) from None
+            cleanup_task = asyncio.create_task(
+                _cleanup_sessions_periodically(
+                    dataset_store,
+                    current.dataset_cleanup_interval_seconds,
+                )
             )
-        )
-        try:
             yield
         finally:
-            cleanup_task.cancel()
             try:
-                await cleanup_task
-            except asyncio.CancelledError:
-                pass
+                if cleanup_task is not None:
+                    cleanup_task.cancel()
+                    try:
+                        await cleanup_task
+                    except asyncio.CancelledError:
+                        pass
+                    except Exception:
+                        logger.error(
+                            "Dataset cleanup did not finish cleanly during shutdown."
+                        )
+            finally:
+                _close_provider()
 
     app = FastAPI(title=current.app_name, version=__version__, lifespan=lifespan)
     app.add_middleware(
@@ -177,6 +236,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = current
     app.state.dataset_store = dataset_store
     app.state.analysis_engine = analysis_engine
+    app.state.planning_service = None
+    app.state.explanation_service = None
 
     @app.exception_handler(RequestValidationError)
     async def handle_request_validation_error(
@@ -211,6 +272,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(datasets_router)
     app.include_router(analysis_router)
+    app.include_router(ai_router)
     return app
 
 

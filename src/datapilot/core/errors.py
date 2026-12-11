@@ -101,3 +101,63 @@ class AnalysisCapacityError(AnalysisError):
 
     code = "analysis_capacity_reached"
     status_code = 503
+
+
+class AIError(DataPilotError):
+    """Base error for expected AI-layer failures."""
+
+
+class AIDisabledError(AIError):
+    """Raised when the AI layer is not enabled for this deployment."""
+
+    code = "ai_disabled"
+    status_code = 503
+
+
+class AICapacityError(AIError):
+    """Raised when the configured number of concurrent AI requests is in use."""
+
+    code = "ai_capacity_reached"
+    status_code = 503
+
+
+class AIProviderError(AIError):
+    """Raised when the configured model provider fails or refuses a request."""
+
+    code = "ai_provider_error"
+    status_code = 502
+
+
+class AITimeoutError(AIError):
+    """Raised when a model provider call exceeds its configured timeout."""
+
+    code = "ai_timeout"
+    status_code = 504
+
+
+class AIResponseError(AIError):
+    """Raised when a model response cannot be parsed into the expected shape."""
+
+    code = "ai_response_invalid"
+    status_code = 502
+
+
+class AIUnusablePlanError(AIError):
+    """Raised when a generated plan cannot be validated against the dataset."""
+
+    code = "ai_plan_unusable"
+    status_code = 422
+
+
+class AIRequestError(AIError):
+    """Raised when an AI request input is invalid."""
+
+    code = "ai_request_invalid"
+    status_code = 422
+
+
+class AIPlanningError(AIError):
+    """Raised when expected internal planning preparation fails."""
+
+    code = "ai_planning_error"
+    status_code = 500

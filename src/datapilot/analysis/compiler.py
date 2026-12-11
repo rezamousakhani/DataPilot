@@ -32,7 +32,7 @@ SQL three-valued logic is preserved rather than hidden:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 from datapilot.analysis.plan import (
     AnalysisPlan,
@@ -81,6 +81,24 @@ class CompiledQuery:
     shape: str = "rows"
     #: Column order for the ``"missing"`` shape.
     missing_columns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class OrderTerm:
+    """One term of the ordering a plan compiles to, as data.
+
+    Consumers outside this module need the ranking term (which column, which
+    direction) without parsing SQL or evidence prose. :func:`effective_ordering`
+    produces these from the same function that builds the ``ORDER BY`` clause,
+    so the two can never disagree.
+
+    Null placement is deliberately not represented. It is not emitted in the
+    SQL, and it does not affect whether the first ordered row is the extreme:
+    a non-null first row is the extreme under either null policy.
+    """
+
+    column: str
+    direction: Literal["asc", "desc"]
 
 
 def quote_identifier(name: str) -> str:
@@ -244,6 +262,21 @@ def _effective_sort(plan: AnalysisPlan) -> tuple[tuple[str, str], ...]:
     if plan.group_by or plan.date_grouping is not None:
         return tuple((key, "asc") for key in _group_keys(plan))
     return ()
+
+
+def effective_ordering(plan: AnalysisPlan) -> tuple[OrderTerm, ...]:
+    """Return the ordering :func:`compile_plan` will emit, as structured terms.
+
+    This is an adapter over :func:`_effective_sort`, not a second
+    implementation: the ranking term, the tie-breakers, and the caller's
+    override behaviour are all decided in exactly one place. The first term is
+    the ranking term; later terms only break ties.
+    """
+
+    return tuple(
+        OrderTerm(column=column, direction=direction)
+        for column, direction in _effective_sort(plan)
+    )
 
 
 def _compile_missing_values(

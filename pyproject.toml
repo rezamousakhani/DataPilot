@@ -16,6 +16,7 @@ dependencies = [
     # restricted analytical query engine in datapilot.analysis.
     "duckdb==2.0.1",
     "fastapi==0.165.2",
+    "httpx==0.29.0",
     "openpyxl==3.1.5",
     "pandas==3.1.2",
     "pydantic==2.14.4",
@@ -28,7 +29,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "httpx==0.29.0",
     "pytest==9.2.0",
 ]
 
