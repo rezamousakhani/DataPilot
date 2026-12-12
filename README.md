@@ -2,7 +2,7 @@
 
 Turn business data into clear decisions.
 
-DataPilot turns questions about uploaded business data into validated analysis plans, deterministic results, and verified explanations. Phases 1–4 implement settings and safe logging, bounded CSV/XLSX ingestion and temporary sessions, a restricted DuckDB analysis engine, and optional AI planning and explanation behind FastAPI. Pandas and DuckDB compute the data values; the model selects operations and claim coordinates, never numerical answers. The Streamlit entry point remains a placeholder.
+DataPilot turns questions about uploaded business data into validated analysis plans, deterministic results, and verified explanations. Phases 1–4 implement settings and safe logging, bounded CSV/XLSX ingestion and temporary sessions, a restricted DuckDB analysis engine, and optional AI planning and explanation behind FastAPI. Pandas and DuckDB compute the data values; the model selects operations and claim coordinates, never numerical answers. The Streamlit frontend covers a backend/workspace home page, upload and removal, a read-only data explorer, the AI analyst (question → validated plan → deterministic result → verified explanation) with tables and charts, and session-scoped history.
 
 The supported runtime is Python 3.12. Install and run everything from the project virtual environment.
 
@@ -42,7 +42,31 @@ Streamlit:
 .\.venv\Scripts\python.exe -m streamlit run frontend/streamlit_app.py
 ```
 
-The Streamlit app is currently a placeholder; it does not call the API yet.
+The frontend and the backend are separate processes. Start the API first, then Streamlit in a second terminal. The Home page reports backend connectivity, the backend URL, the active dataset, and how many analyses this session has recorded; it reads only `GET /health` and session state, never a dataset listing. The frontend reads the backend location from `DATAPILOT_API_BASE_URL` (default `http://127.0.0.1:8000`) and checks `GET /health` on the home page; it renders that page either way, so a missing backend is reported instead of crashing the UI. The Dataset page uploads a `.csv` or `.xlsx` file through `POST /datasets` and can delete the active dataset; the backend still enforces every format, size, and capacity limit. The Explorer page reads `GET /datasets/{id}/schema` and `GET /datasets/{id}/preview?limit=N` and renders both responses as returned: it shows the backend's column kinds and the first N rows (N is 10–100), and performs no calculation of its own. Because that endpoint is a head-of-table preview with no offset, the Explorer offers no pagination. The Analyst page posts the question to `POST /datasets/{id}/ask` and renders only what the backend returns — the verified explanation, the deterministic result, and the plan summary — with no client-side computation. It requires `DATAPILOT_AI_ENABLED=true` and a provider key in the backend environment; when AI is disabled the page explains how to enable it instead of failing silently. The History page lists the analyses recorded during the session and re-renders a stored result on request.
+
+### Results and charts
+
+The Analyst result view labels the explanation source (`ai_assisted` versus `deterministic_fallback`), shows matched/result row counts and the operation, renders the returned rows in the backend's column order, and lists the plan facts the result depends on: grouping, date grouping, aggregations, applied filters (column and operator only), and sort order. Blank cells are missing values and are left blank; nothing is filled in. Long text is bounded to a readable column width and a wide table scrolls rather than breaking the layout.
+
+At most one chart is drawn, chosen from the result shape, and only when the returned data supports it:
+
+| Result shape | Chart | Eligibility |
+| --- | --- | --- |
+| `group_by` / `top_n` | Bar | First grouping column plus the first complete numeric measure; at most 30 distinct groups; `top_n` keeps the backend's ranked order |
+| `missing_values` | Bar | `column` (text) against `missing_count` (numeric); at most 30 columns |
+| Date grouping (`day`…`year`) | Line | The `<column>_<granularity>` values are text and already in chronological order; at least 2 periods |
+
+A column counts as a measure only when every returned value for it is a finite number (`bool` excluded), never because of its name; when `/schema` reports a contradicting kind, the column is disqualified. Scalar results, truncated `group_by` results, results with a repeated group, and results with too many categories are not charted; the view says why instead. Charts plot exactly the returned rows — no re-aggregation, re-sorting, zero-filling, or inferred points — and the backend's row order is preserved (`top_n` is never silently re-ranked).
+
+The last answer is kept in session state, tagged with the dataset that produced it, so a rerun (for example a chart hover) neither loses the result nor re-sends the question. It is shown only while that dataset is active, and a new submission clears it before the request starts, so a failed question cannot leave the previous answer looking like its own. The dataset schema is fetched once per dataset to validate chart eligibility; if that call fails, the answer still renders and charts fall back to the returned values alone.
+
+### History
+
+History is session-scoped and in memory only: nothing is written to disk and no database is involved. A new entry is recorded when an analysis is **answered**, holding the dataset id and filename, the question, the time it was asked, and the exact answered envelope (result, explanation, and plan summary). Unsupported questions and failed requests are never recorded as analyses, so history cannot show a refusal or an error as a result. Repeating a question creates a separate entry, and a Streamlit rerun never duplicates one. The newest 20 entries are kept.
+
+Revisiting an entry renders the stored envelope. It makes no API call, does not re-run planning or the model, does not change the active dataset, and does not overwrite the live Analyst result. Entries from a dataset that is no longer active are marked as such — the dataset may have been deleted or expired — while the recorded result stays viewable exactly as it was computed. Switching or deleting the active dataset never removes history, and history never removes or changes a dataset. Clearing history is a separate, confirmed action and resets the confirmation checkbox for the next visit.
+
+The History page labels every record as historical, and its selector names the dataset alongside the timestamp and question so entries from different datasets remain distinguishable.
 
 ## Datasets
 
@@ -113,7 +137,7 @@ One lifespan-owned HTTP client is shared by planning and explanation and closed 
 
 Request/schema errors return sanitized HTTP 422; unknown sessions return 404 and malformed IDs 400. Planning errors use `ai_response_invalid` (502), `ai_provider_error` (502), `ai_timeout` (504), or `ai_plan_unusable` (422). Expected analysis errors keep the established analysis codes. AI slot saturation returns `503 ai_capacity_reached`, including when explanation cannot acquire a slot after computation; it is not a provider-failure fallback. Generic execution failures on `/ask` use a content-free `analysis_execution_failed` response.
 
-Model relevance and interpretation are not guaranteed: an injection can influence which **valid** plan is chosen, but cannot widen the executable vocabulary or bypass validation. Numeric extreme comparisons are supported; mixed-type/text/date multi-row extrema may be rejected. There is no authentication, tenant authorization, provider live-service certification, or SLA. Run one worker behind trusted access controls; configure TLS/egress allowlists, upstream request limits, OS quotas, and external rate limiting before deployment. HTTP timeouts are not a hard end-to-end deadline (a slow trickle can extend a response). Clients must render labels and explanation as text, not trusted HTML. The frontend does not yet use this workflow.
+Model relevance and interpretation are not guaranteed: an injection can influence which **valid** plan is chosen, but cannot widen the executable vocabulary or bypass validation. Numeric extreme comparisons are supported; mixed-type/text/date multi-row extrema may be rejected. There is no authentication, tenant authorization, provider live-service certification, or SLA. Run one worker behind trusted access controls; configure TLS/egress allowlists, upstream request limits, OS quotas, and external rate limiting before deployment. HTTP timeouts are not a hard end-to-end deadline (a slow trickle can extend a response). Clients must render labels and explanation as text, not trusted HTML; the Streamlit frontend does so and never enables raw HTML.
 
 ## Analysis
 
@@ -254,4 +278,4 @@ If pytest cannot clean up its temporary directory on Windows, use a project-loca
 
 ## Layout
 
-`src/datapilot/core` holds settings, errors, and logging. `src/datapilot/data` holds ingestion, profiling, and temporary sessions. `src/datapilot/analysis` holds the plan schema, validation, restricted compiler, and execution engine. `src/datapilot/ai` holds the provider, secure planning context, separate prompts/services, bounded explanation payload, claim validation, and rendering. `src/datapilot/api` is the FastAPI orchestration adapter. `src/datapilot/schemas` holds strict AI and HTTP contracts. `frontend/streamlit_app.py` is the Streamlit adapter. See [docs/architecture.md](docs/architecture.md) for the dependency boundaries.
+`src/datapilot/core` holds settings, errors, and logging. `src/datapilot/data` holds ingestion, profiling, and temporary sessions. `src/datapilot/analysis` holds the plan schema, validation, restricted compiler, and execution engine. `src/datapilot/ai` holds the provider, secure planning context, separate prompts/services, bounded explanation payload, claim validation, and rendering. `src/datapilot/api` is the FastAPI orchestration adapter. `src/datapilot/schemas` holds strict AI and HTTP contracts. `frontend/` is the Streamlit adapter: an HTTP client, session state, analysis history (`history.py`), pure chart eligibility (`charts.py`), the result renderer (`results.py`), and one module per view. See [docs/architecture.md](docs/architecture.md) for the dependency boundaries.

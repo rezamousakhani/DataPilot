@@ -1,6 +1,6 @@
 # DataPilot architecture
 
-DataPilot is a modular monolith. Phase 1 established configuration, safe logging, and package boundaries; Phase 2 added ingestion, profiling, and temporary sessions; Phase 3 added restricted deterministic analysis; Phase 4 adds optional AI planning, verified explanation, and `/ask` orchestration. Data and analysis own computation. FastAPI owns HTTP orchestration. The Streamlit placeholder is not integrated with the API.
+DataPilot is a modular monolith. Phase 1 established configuration, safe logging, and package boundaries; Phase 2 added ingestion, profiling, and temporary sessions; Phase 3 added restricted deterministic analysis; Phase 4 adds optional AI planning, verified explanation, and `/ask` orchestration; Phase 5 adds the Streamlit frontend (upload, explorer, analyst, result presentation, and in-session history). Data and analysis own computation. FastAPI owns HTTP orchestration; the frontend is a presentation-only HTTP client.
 
 ## Modules
 
@@ -11,7 +11,7 @@ DataPilot is a modular monolith. Phase 1 established configuration, safe logging
 | `datapilot.data` | Safe CSV/XLSX ingestion, column typing, Pandas profiling, isolated temporary dataset sessions | `datapilot.core`, Pandas, openpyxl |
 | `datapilot.analysis` | Analysis plan schema, plan validation, restricted query compilation, bounded execution, structured results | `datapilot.core`, `datapilot.data`, Pandas, DuckDB |
 | `datapilot.schemas` | Strict AI envelopes/claims and public HTTP contracts | Pydantic, analysis contracts |
-| `frontend` | Workspace UI adapter | `datapilot` metadata, Streamlit |
+| `frontend` | Workspace UI adapter: HTTP client, session state, chart eligibility, result rendering | Streamlit, httpx; no `datapilot` implementation module |
 | `datapilot.ai` | Provider, planning context/service, bounded explanation, validation and rendering | Core, profiling, analysis contracts/compiler, schemas; httpx only in `openai_provider.py` |
 
 The API and the UI must not become two places that calculate results. Profiling lives in `datapilot.data.profiling`; analysis lives in `datapilot.analysis`. Adapters call these modules or use the API.
@@ -97,7 +97,7 @@ SQL three-valued logic is preserved and documented rather than hidden:
 
 ## Process model
 
-Run exactly one Uvicorn worker. Streamlit is a separate placeholder process and shares no dataset state with the API. Session locks, AI capacity, and analysis capacity are process-local. This is not an authenticated multi-tenant deployment; unguessable dataset IDs prevent accidental cross-selection, not unauthorized access by someone who knows an ID.
+Run exactly one Uvicorn worker. Streamlit is a separate process with its own session state and shares no dataset state with the API; it reaches the backend only over HTTP. Session locks, AI capacity, and analysis capacity are process-local. This is not an authenticated multi-tenant deployment; unguessable dataset IDs prevent accidental cross-selection, not unauthorized access by someone who knows an ID.
 
 ## Phase 4 request flow
 
@@ -167,4 +167,52 @@ Injection can affect relevance (which valid plan the model selects), but cannot 
 
 This repository is suitable for the documented trusted, single-worker deployment only. It has no authentication, tenant ownership enforcement, distributed coordination, external rate limiter, reverse-proxy policy, or live-provider certification. Production operators must supply access control, TLS, request/rate limits, storage quotas, and egress policy; provider URLs are operator-controlled and may use HTTP for local testing. HTTP timeouts are operation/inactivity bounds, not an end-to-end SLA. Pandas preprocessing and response decompression are not hard process-memory quotas. Group-by ties with a non-unique explicit ordering retain the existing Phase 3 limitation; top-N appends deterministic tie-breakers.
 
-Tests use controlled external providers/transports while running real internal schema validation, deterministic analysis, payload construction, and rendering. Schema, provider, planning, explanation, API, security, boundary, dataset, and concurrency suites run offline. Windows link-dependent skips and the existing TestClient deprecation warning are reported, not hidden. No new frontend, forecasting, or reporting capability is implemented in Phase 4.
+## Frontend presentation (Phase 5)
+
+The Streamlit app is a pure presentation adapter. It reaches the backend only through `frontend/api_client.py`, holds no credential, imports no `datapilot` module, and computes no statistic. Boundary tests enforce the import rules and forbid `unsafe_allow_html=True`. The Home page is the only page that probes `GET /health`; it summarises the active dataset and the session's recorded-analysis count from session state and never requests a dataset listing.
+
+```
+frontend/
+  api_client.py   HTTP contracts; strict payload validation; value-free plan summary
+  errors.py       typed failures with safe, fixed user messages
+  state.py        one namespaced session-state namespace; dataset-scoped schema cache
+  history.py      in-session analysis records: creation, ordering, validation
+  charts.py       pure chart eligibility + chart rows (no Streamlit, no HTTP)
+  results.py      result layout: explanation, metrics, table, chart, metadata
+  views/          home, dataset, explorer, analyst, history (one page each)
+```
+
+### Result presentation
+
+`results.render_result` labels the explanation source, shows matched/result counts and the operation, renders rows in the backend's column order, and states the plan facts that produced the result: grouping, date grouping, aggregations, filters (column and operator only — the plan summary carries no values), and sort order. A missing cell stays blank and is explained; nothing is filled, rounded, or re-derived. Long text columns are given a bounded width and wide tables scroll.
+
+### Chart eligibility
+
+`charts.plan_chart` returns at most one `ChartSpec` — the exact two charted fields of each returned row — or a `ChartPlan` note explaining why nothing is drawn. The rules are:
+
+- **Measure detection is by value, not name.** A column is numeric only when every returned value is a finite number; `bool` is excluded. A `/schema` kind that contradicts the values disqualifies the column, and a numeric schema kind never rescues text values.
+- **Bar** for `group_by`/`top_n` (first grouping column × first complete numeric measure) and for `missing_values` (`column` × `missing_count`). At most 30 distinct categories; repeated groups and repeated columns are rejected because a bar chart would merge them.
+- **Line** only for a date grouping whose `<column>_<granularity>` values are text, already non-decreasing (no client-side reordering), at least two periods, and at most 200 points.
+- **No chart** for scalar results, truncated `group_by` results (the prefix is not a ranking), a datetime group key shown as bars, or shapes with no numeric measure. Truncated `top_n` is charted, because "the first N rows" is the question, and its ranked order is preserved (`sort=False`).
+
+Charts plot only returned rows. No aggregate, total, ranking, or interpolated point is computed in the frontend.
+
+### State and failure handling
+
+`LAST_ANSWER` stores the answered envelope together with the dataset id and the question that produced it. It is rendered only when that dataset is still active, so switching datasets hides it without destroying it, and a new submission clears it *before* the request so a failed question cannot leave the previous answer looking like its own. A rerun therefore neither loses the result nor re-sends the question.
+
+The schema is fetched once per dataset and cached; a schema failure degrades to value-only eligibility instead of failing the answer. API failures reuse the typed frontend errors and fixed user messages — no backend body, stack trace, or internal detail is rendered. A chart shape the renderer cannot handle is caught at the presentation boundary and reported as "a chart could not be drawn", never as a lost result.
+
+Tests drive the real `AppTest` widget tree and decode the chart element's Arrow data, so chart correctness is asserted against the rows the chart would actually draw.
+
+### History
+
+`history.HistoryEntry` is a frozen record of one answered analysis: dataset id and filename, question, timestamp, and a deep copy of the answered envelope. The copy is what makes history immutable — a later request cannot rewrite an earlier record through a shared row dictionary. Only answered envelopes can be recorded; `create_entry` rejects a refusal, so a failed or unsupported question can never be revisited as a result.
+
+The list is newest-first, capped at 20 entries to bound session memory, and lives only in `ANALYSIS_HISTORY`. `valid_entries` treats session state as untrusted: a non-list, a foreign object, an incomplete entry, an unsupported answer, or a duplicated id is ignored rather than rendered, so a stale or hand-edited session cannot take the page down.
+
+History is deliberately outside `ACTIVE_DATASET_KEYS`. Switching, clearing, or deleting the active dataset leaves it intact, and visiting it never calls `set_active_dataset`. The page renders a stored envelope through the same `results.render_result` used by the Analyst, but labels it as historical and shows a warning when the entry's dataset is not the active one (it may have been deleted or expired). It writes nothing except its own selection key, so it cannot overwrite the live answer. Clearing is confirmed and rotates the confirmation key, so the next visit starts unchecked.
+
+`state.cached_schema` is dataset-scoped: a schema cached for one dataset is never returned for another, so chart eligibility for a historical entry uses that entry's schema or, failing that, the returned values alone.
+
+Tests use controlled external providers/transports while running real internal schema validation, deterministic analysis, payload construction, and rendering. Schema, provider, planning, explanation, API, security, boundary, dataset, and concurrency suites run offline. Windows link-dependent skips and the existing TestClient deprecation warning are reported, not hidden. No forecasting or reporting capability is implemented in Phase 4; Phase 5 adds the frontend presentation described above.

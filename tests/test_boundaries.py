@@ -9,6 +9,7 @@ API_ROOT = PROJECT_ROOT / "src" / "datapilot" / "api"
 ANALYSIS_ROOT = PROJECT_ROOT / "src" / "datapilot" / "analysis"
 AI_ROOT = PROJECT_ROOT / "src" / "datapilot" / "ai"
 FRONTEND = PROJECT_ROOT / "frontend" / "streamlit_app.py"
+FRONTEND_ROOT = PROJECT_ROOT / "frontend"
 
 
 def _imported_roots(path: Path) -> set[str]:
@@ -46,6 +47,41 @@ def test_api_does_not_import_streamlit() -> None:
 
 def test_frontend_does_not_import_fastapi() -> None:
     assert "fastapi" not in _imported_roots(FRONTEND)
+
+
+def test_frontend_never_imports_backend_implementation() -> None:
+    """The UI reaches the backend over HTTP, never through its modules."""
+
+    forbidden_roots = {"fastapi", "duckdb", "openai", "anthropic", "requests", "uvicorn"}
+    forbidden_modules = {
+        "datapilot.api",
+        "datapilot.analysis",
+        "datapilot.ai",
+        "datapilot.data",
+        "datapilot.core",
+        "datapilot.schemas",
+    }
+    for path in FRONTEND_ROOT.rglob("*.py"):
+        roots = _imported_roots(path)
+        assert roots.isdisjoint(forbidden_roots), path
+        for module in _imported_modules(path):
+            for forbidden in forbidden_modules:
+                assert module != forbidden, (path, module)
+                assert not module.startswith(forbidden + "."), (path, module)
+
+
+def test_frontend_never_renders_untrusted_html() -> None:
+    for path in FRONTEND_ROOT.rglob("*.py"):
+        assert "unsafe_allow_html=True" not in path.read_text(encoding="utf-8"), path
+
+
+def test_chart_eligibility_stays_pure() -> None:
+    """Chart eligibility is data logic: no Streamlit, no HTTP, no DataFrame."""
+
+    path = FRONTEND_ROOT / "charts.py"
+    assert path.exists()
+    forbidden = {"streamlit", "httpx", "fastapi", "pandas", "datapilot"}
+    assert _imported_roots(path).isdisjoint(forbidden)
 
 
 def test_analysis_stays_free_of_adapters_and_model_clients() -> None:
@@ -124,3 +160,11 @@ def test_explanation_service_does_not_execute_or_fetch() -> None:
         for prefix in forbidden:
             assert module != prefix, (path, module)
             assert not module.startswith(prefix + "."), (path, module)
+
+
+def test_history_logic_stays_free_of_streamlit() -> None:
+    """History rules are data logic; only the view touches Streamlit."""
+
+    path = FRONTEND_ROOT / "history.py"
+    assert path.exists()
+    assert "streamlit" not in _imported_roots(path)

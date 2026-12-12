@@ -1,12 +1,22 @@
 """Isolate tests from developer environment variables."""
 
+import sys
+from pathlib import Path
+
 import pytest
+
+# ``frontend`` is a top-level directory, not an installed package, so tests
+# import it from the project root rather than the pytest rootdir insertion.
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 _ENV_NAMES = (
     "DATAPILOT_ENV",
     "DATAPILOT_LOG_LEVEL",
     "DATAPILOT_API_HOST",
     "DATAPILOT_API_PORT",
+    "DATAPILOT_API_BASE_URL",
     "DATAPILOT_MAX_UPLOAD_SIZE_BYTES",
     "DATAPILOT_MAX_MULTIPART_OVERHEAD_BYTES",
     "DATAPILOT_MAX_DATASET_ROWS",
