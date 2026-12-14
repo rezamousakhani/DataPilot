@@ -115,6 +115,18 @@ _CODE_MESSAGES: Final[dict[str, str]] = {
     "ai_planning_error": (
         "The backend could not prepare the analysis. Try again."
     ),
+    # Preparation codes (``/preparations/preview`` and ``/preparations/apply``).
+    "invalid_preparation_plan": (
+        "That preparation step does not fit this dataset. It may use a column "
+        "that is gone, compare values the column cannot hold, or remove every "
+        "row. Adjust the plan and preview it again."
+    ),
+    "preparation_conflict": (
+        "This apply conflicts with an earlier one. The operation identifier was "
+        "already used for a different dataset or plan, or the version it "
+        "produced is no longer available. Preview the plan again, then apply it "
+        "as a new attempt."
+    ),
 }
 
 

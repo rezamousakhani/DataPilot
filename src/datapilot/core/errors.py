@@ -103,6 +103,23 @@ class AnalysisCapacityError(AnalysisError):
     status_code = 503
 
 
+class PreparationError(DataPilotError):
+    """Base error for expected data-preparation failures."""
+
+
+class InvalidPreparationPlanError(PreparationError):
+    """Raised when a preparation plan is unsupported or inconsistent with data."""
+
+    code = "invalid_preparation_plan"
+
+
+class PreparationConflictError(PreparationError):
+    """Raised when an operation identifier cannot be reused for this request."""
+
+    code = "preparation_conflict"
+    status_code = 409
+
+
 class AIError(DataPilotError):
     """Base error for expected AI-layer failures."""
 

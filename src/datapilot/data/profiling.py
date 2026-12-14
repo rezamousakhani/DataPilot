@@ -126,8 +126,38 @@ def _categorical_statistics(series: pd.Series) -> dict[str, Any]:
     }
 
 
-def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
-    """Calculate dataset, column, duplicate, outlier, and correlation summaries."""
+def select_numeric_columns(
+    frame: pd.DataFrame,
+    limit: int | None = None,
+) -> pd.DataFrame:
+    """Return the numeric columns considered for correlation, in dataset order.
+
+    ``limit`` is applied to the selection *before* any matrix is computed, so a
+    wide dataset never pays for a quadratic calculation whose result would then
+    be discarded. Selection follows the frame's own column order, so the same
+    frame always yields the same columns.
+
+    A ``limit`` below two leaves no pair to correlate; the caller then reports
+    no matrix rather than an empty one.
+    """
+
+    numeric = frame.select_dtypes(include="number")
+    if limit is None:
+        return numeric
+    return numeric.iloc[:, :limit]
+
+
+def profile_dataset(
+    frame: pd.DataFrame,
+    *,
+    max_correlation_columns: int | None = None,
+) -> dict[str, Any]:
+    """Calculate dataset, column, duplicate, outlier, and correlation summaries.
+
+    ``max_correlation_columns`` bounds the correlation *computation*, not just
+    its output: the numeric columns are truncated before ``corr`` runs. Omitting
+    it keeps the historical behaviour of correlating every numeric column.
+    """
 
     row_count, column_count = frame.shape
     columns: list[dict[str, Any]] = []
@@ -171,7 +201,7 @@ def profile_dataset(frame: pd.DataFrame) -> dict[str, Any]:
             column["categorical_statistics"] = _categorical_statistics(series)
         columns.append(column)
 
-    numeric = frame.select_dtypes(include="number")
+    numeric = select_numeric_columns(frame, max_correlation_columns)
     correlation: dict[str, dict[str, float | None]] = {}
     if numeric.shape[1] >= 2:
         matrix = numeric.corr()

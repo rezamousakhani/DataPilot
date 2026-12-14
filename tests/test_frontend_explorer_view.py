@@ -416,3 +416,15 @@ def test_explorer_limit_is_not_cleared_with_the_dataset() -> None:
     """The selector is a widget key: clearing it would raise after instantiation."""
 
     assert state_module.EXPLORER_LIMIT not in state_module.ACTIVE_DATASET_KEYS
+
+
+def test_the_explorer_points_to_the_prepare_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    monkeypatch.setattr(explorer, "ApiClient", lambda: client)
+
+    app = _with_dataset(AppTest.from_string(SCRIPT)).run()
+
+    captions = [caption.value for caption in app.caption]
+    assert any("Prepare page" in text for text in captions), captions

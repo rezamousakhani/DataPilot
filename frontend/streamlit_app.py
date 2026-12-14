@@ -18,7 +18,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 import streamlit as st
 
 from frontend.state import initialize_state
-from frontend.views import analyst, explorer, history, home, upload
+from frontend.views import analyst, explorer, history, home, prepare, upload
 
 
 def main() -> None:
@@ -42,6 +42,9 @@ def main() -> None:
             ),
             st.Page(
                 explorer.render, title="Explorer", icon="🔍", url_path="explorer"
+            ),
+            st.Page(
+                prepare.render, title="Prepare", icon="🧹", url_path="prepare"
             ),
             st.Page(
                 analyst.render, title="Analyst", icon="💬", url_path="analyst"

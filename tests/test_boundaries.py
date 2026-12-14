@@ -8,6 +8,7 @@ CORE_ROOT = PROJECT_ROOT / "src" / "datapilot" / "core"
 API_ROOT = PROJECT_ROOT / "src" / "datapilot" / "api"
 ANALYSIS_ROOT = PROJECT_ROOT / "src" / "datapilot" / "analysis"
 AI_ROOT = PROJECT_ROOT / "src" / "datapilot" / "ai"
+PREPARATION_ROOT = PROJECT_ROOT / "src" / "datapilot" / "preparation"
 FRONTEND = PROJECT_ROOT / "frontend" / "streamlit_app.py"
 FRONTEND_ROOT = PROJECT_ROOT / "frontend"
 
@@ -168,3 +169,47 @@ def test_history_logic_stays_free_of_streamlit() -> None:
     path = FRONTEND_ROOT / "history.py"
     assert path.exists()
     assert "streamlit" not in _imported_roots(path)
+
+
+def test_preparation_stays_free_of_adapters_providers_and_storage() -> None:
+    """Preparation is data logic: no HTTP, no UI, no model, no storage, no engine.
+
+    Pandas is allowed because execution is Pandas; the analysis engine is not,
+    because preparation must not reach the DuckDB calculation path.
+    """
+
+    forbidden_roots = {
+        "fastapi",
+        "streamlit",
+        "duckdb",
+        "openai",
+        "anthropic",
+        "requests",
+        "httpx",
+        "uvicorn",
+    }
+    forbidden_modules = {
+        "datapilot.api",
+        "datapilot.ai",
+        "datapilot.schemas",
+        "datapilot.analysis.engine",
+        "datapilot.data.session_store",
+    }
+    for path in PREPARATION_ROOT.rglob("*.py"):
+        roots = _imported_roots(path)
+        assert roots.isdisjoint(forbidden_roots), path
+        for module in _imported_modules(path):
+            for forbidden in forbidden_modules:
+                assert module != forbidden, (path, module)
+                assert not module.startswith(forbidden + "."), (path, module)
+
+
+def test_preparation_never_evaluates_user_supplied_code() -> None:
+    """A plan is data, never code: no eval, exec, compile, or dynamic import."""
+
+    forbidden_calls = {"eval", "exec", "compile", "__import__"}
+    for path in PREPARATION_ROOT.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                assert node.func.id not in forbidden_calls, (path, node.func.id)

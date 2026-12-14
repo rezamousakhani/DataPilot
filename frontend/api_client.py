@@ -288,6 +288,587 @@ class DatasetSchema:
         )
 
 
+# ---------------------------------------------------------------------------
+# Shared response helpers
+# ---------------------------------------------------------------------------
+
+
+def _required_number(payload: dict[str, Any], key: str) -> float:
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE, detail=f"field {key} is not a number"
+        )
+    return float(value)
+
+
+def _optional_number(payload: dict[str, Any], key: str) -> float | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE, detail=f"field {key} is not a number"
+        )
+    return float(value)
+
+
+def _required_bool(payload: dict[str, Any], key: str) -> bool:
+    value = payload.get(key)
+    if not isinstance(value, bool):
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE, detail=f"field {key} is not a boolean"
+        )
+    return value
+
+
+def _optional_text(payload: dict[str, Any], key: str) -> str | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE, detail=f"field {key} is not text"
+        )
+    return value
+
+
+def _required_object(payload: dict[str, Any], key: str) -> dict[str, Any]:
+    value = payload.get(key)
+    if not isinstance(value, dict):
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE, detail=f"field {key} is not an object"
+        )
+    return value
+
+
+def _optional_object(payload: dict[str, Any], key: str) -> dict[str, Any] | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE, detail=f"field {key} is not an object"
+        )
+    return value
+
+
+def _text_tuple(value: object, key: str) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE, detail=f"field {key} is not a list"
+        )
+    names: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail=f"field {key} has a non-string"
+            )
+        names.append(entry)
+    return tuple(names)
+
+
+def _required_entries(payload: dict[str, Any], key: str) -> list[Any]:
+    value = payload.get(key)
+    if not isinstance(value, list):
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE, detail=f"field {key} is not a list"
+        )
+    return value
+
+
+def _row_count_matches(declared: int, rows: tuple[Any, ...], key: str) -> None:
+    if declared != len(rows):
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE,
+            detail=f"field {key} does not match the rows sent",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Data quality
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class MissingSummary:
+    """Missing cells across the whole dataset."""
+
+    total_cells: int
+    missing_cells: int
+    missing_percentage: float
+    columns_with_missing: int
+    complete_columns: int
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "MissingSummary":
+        return cls(
+            total_cells=_required_count(payload, "total_cells"),
+            missing_cells=_required_count(payload, "missing_cells"),
+            missing_percentage=_required_number(payload, "missing_percentage"),
+            columns_with_missing=_required_count(payload, "columns_with_missing"),
+            complete_columns=_required_count(payload, "complete_columns"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DuplicateSummary:
+    """Rows that repeat an earlier row across every column."""
+
+    duplicate_rows: int
+    duplicate_percentage: float
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "DuplicateSummary":
+        return cls(
+            duplicate_rows=_required_count(payload, "duplicate_rows"),
+            duplicate_percentage=_required_number(payload, "duplicate_percentage"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class NumericStatistics:
+    """Descriptive statistics for one numeric column, when profiling has them."""
+
+    minimum: float | None
+    maximum: float | None
+    mean: float | None
+    median: float | None
+    standard_deviation: float | None
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "NumericStatistics":
+        return cls(
+            minimum=_optional_number(payload, "min"),
+            maximum=_optional_number(payload, "max"),
+            mean=_optional_number(payload, "mean"),
+            median=_optional_number(payload, "median"),
+            standard_deviation=_optional_number(payload, "standard_deviation"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class FrequentValue:
+    """One value and how often it occurs. ``value`` stays as the backend sent it."""
+
+    value: Any
+    count: int
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "FrequentValue":
+        return cls(value=payload.get("value"), count=_required_count(payload, "count"))
+
+
+@dataclass(frozen=True, slots=True)
+class CategoricalStatistics:
+    """Distinct count and the most frequent values of a non-numeric column."""
+
+    unique_count: int
+    most_frequent_values: tuple[FrequentValue, ...]
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "CategoricalStatistics":
+        entries = _required_entries(payload, "most_frequent_values")
+        values: list[FrequentValue] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE,
+                    detail="a frequent value is not an object",
+                )
+            values.append(FrequentValue.from_payload(entry))
+        return cls(
+            unique_count=_required_count(payload, "unique_count"),
+            most_frequent_values=tuple(values),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class OutlierSummary:
+    """How many values fall outside the interquartile bounds."""
+
+    count: int
+    lower_bound: float | None
+    upper_bound: float | None
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "OutlierSummary":
+        return cls(
+            count=_required_count(payload, "count"),
+            lower_bound=_optional_number(payload, "lower_bound"),
+            upper_bound=_optional_number(payload, "upper_bound"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ColumnQuality:
+    """One column's quality facts, as profiling reported them."""
+
+    name: str
+    data_type: str
+    missing_count: int
+    missing_percentage: float
+    numeric_statistics: NumericStatistics | None
+    categorical_statistics: CategoricalStatistics | None
+    outlier_summary: OutlierSummary | None
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "ColumnQuality":
+        numeric = _optional_object(payload, "numeric_statistics")
+        categorical = _optional_object(payload, "categorical_statistics")
+        outlier = _optional_object(payload, "outlier_summary")
+        return cls(
+            name=_required_text(payload, "name"),
+            data_type=_required_text(payload, "data_type"),
+            missing_count=_required_count(payload, "missing_count"),
+            missing_percentage=_required_number(payload, "missing_percentage"),
+            numeric_statistics=(
+                None if numeric is None else NumericStatistics.from_payload(numeric)
+            ),
+            categorical_statistics=(
+                None
+                if categorical is None
+                else CategoricalStatistics.from_payload(categorical)
+            ),
+            outlier_summary=(
+                None if outlier is None else OutlierSummary.from_payload(outlier)
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CorrelationSummary:
+    """Whether a correlation matrix exists, and whether it was truncated.
+
+    The matrix itself is not projected: the preparation UI never renders it, and
+    parsing hundreds of cells would add failure modes the screens do not use.
+    """
+
+    available: bool
+    columns: tuple[str, ...]
+    truncated: bool
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "CorrelationSummary":
+        return cls(
+            available=_required_bool(payload, "available"),
+            columns=_text_tuple(payload.get("columns"), "columns"),
+            truncated=_required_bool(payload, "truncated"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class QualityWarning:
+    """A bounded note about the dataset or about the report itself."""
+
+    code: str
+    message: str
+    column: str | None
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "QualityWarning":
+        return cls(
+            code=_required_text(payload, "code"),
+            message=_required_text(payload, "message"),
+            column=_optional_text(payload, "column"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class QualityReport:
+    """The backend's quality report for one stored dataset."""
+
+    dataset_id: str
+    row_count: int
+    column_count: int
+    missing: MissingSummary
+    duplicates: DuplicateSummary
+    columns: tuple[ColumnQuality, ...]
+    correlation: CorrelationSummary
+    warnings: tuple[QualityWarning, ...]
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "QualityReport":
+        """Validate a quality response, rejecting anything unexpected."""
+
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="quality payload is not an object"
+            )
+        columns_entries = _required_entries(payload, "columns")
+        columns: list[ColumnQuality] = []
+        for entry in columns_entries:
+            if not isinstance(entry, dict):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE, detail="quality column is malformed"
+                )
+            columns.append(ColumnQuality.from_payload(entry))
+        column_count = _required_count(payload, "column_count")
+        if column_count != len(columns):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="quality column count does not match the columns sent",
+            )
+        warnings: list[QualityWarning] = []
+        for entry in _required_entries(payload, "warnings"):
+            if not isinstance(entry, dict):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE, detail="quality warning is malformed"
+                )
+            warnings.append(QualityWarning.from_payload(entry))
+        return cls(
+            dataset_id=_required_text(payload, "dataset_id"),
+            row_count=_required_count(payload, "row_count"),
+            column_count=column_count,
+            missing=MissingSummary.from_payload(_required_object(payload, "missing")),
+            duplicates=DuplicateSummary.from_payload(
+                _required_object(payload, "duplicates")
+            ),
+            columns=tuple(columns),
+            correlation=CorrelationSummary.from_payload(
+                _required_object(payload, "correlation")
+            ),
+            warnings=tuple(warnings),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Preparation
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewDimensions:
+    """A row and column count, for the source or the prepared result."""
+
+    row_count: int
+    column_count: int
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "PreviewDimensions":
+        return cls(
+            row_count=_required_count(payload, "row_count"),
+            column_count=_required_count(payload, "column_count"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PreparationEffect:
+    """What one operation did, in counts and column names only."""
+
+    kind: str
+    rows_before: int
+    rows_after: int
+    columns_before: tuple[str, ...]
+    columns_after: tuple[str, ...]
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "PreparationEffect":
+        return cls(
+            kind=_required_text(payload, "kind"),
+            rows_before=_required_count(payload, "rows_before"),
+            rows_after=_required_count(payload, "rows_after"),
+            columns_before=_text_tuple(payload.get("columns_before"), "columns_before"),
+            columns_after=_text_tuple(payload.get("columns_after"), "columns_after"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewWarning:
+    """A note about the preview itself, such as a truncated sample."""
+
+    code: str
+    message: str
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "PreviewWarning":
+        return cls(
+            code=_required_text(payload, "code"),
+            message=_required_text(payload, "message"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PreparationPreview:
+    """The deterministic result of a plan, without persisting anything."""
+
+    dataset_id: str
+    plan_hash: str
+    source: PreviewDimensions
+    result: PreviewDimensions
+    columns: tuple[DatasetColumnSchema, ...]
+    rows: tuple[dict[str, Any], ...]
+    returned_rows: int
+    truncated: bool
+    effects: tuple[PreparationEffect, ...]
+    warnings: tuple[PreviewWarning, ...]
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "PreparationPreview":
+        """Validate a preview response, rejecting anything unexpected."""
+
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="preparation preview is not an object",
+            )
+        columns_payload = _required_entries(payload, "columns")
+        columns: list[DatasetColumnSchema] = []
+        for entry in columns_payload:
+            if not isinstance(entry, dict):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE, detail="preview column is malformed"
+                )
+            kind = _required_text(entry, "kind")
+            if kind not in SCHEMA_KINDS:
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE,
+                    detail="preview column kind is not one the frontend knows",
+                )
+            columns.append(
+                DatasetColumnSchema(name=_required_text(entry, "name"), kind=kind)
+            )
+        names = tuple(column.name for column in columns)
+        rows = tuple(
+            _preview_row(entry, names) for entry in _required_entries(payload, "rows")
+        )
+        returned = _required_count(payload, "returned_rows")
+        _row_count_matches(returned, rows, "returned_rows")
+        effects: list[PreparationEffect] = []
+        for entry in _required_entries(payload, "effects"):
+            if not isinstance(entry, dict):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE, detail="preview effect is malformed"
+                )
+            effects.append(PreparationEffect.from_payload(entry))
+        warnings: list[PreviewWarning] = []
+        for entry in _required_entries(payload, "warnings"):
+            if not isinstance(entry, dict):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE, detail="preview warning is malformed"
+                )
+            warnings.append(PreviewWarning.from_payload(entry))
+        return cls(
+            dataset_id=_required_text(payload, "dataset_id"),
+            plan_hash=_required_text(payload, "plan_hash"),
+            source=PreviewDimensions.from_payload(_required_object(payload, "source")),
+            result=PreviewDimensions.from_payload(_required_object(payload, "result")),
+            columns=tuple(columns),
+            rows=rows,
+            returned_rows=returned,
+            truncated=_required_bool(payload, "truncated"),
+            effects=tuple(effects),
+            warnings=tuple(warnings),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PreparationApplyResult:
+    """The version an apply produced, or the one it replayed.
+
+    ``created`` is derived from the HTTP status: 201 means a new version was
+    stored, 200 means an identical earlier apply was replayed. The UI needs the
+    difference to tell the user whether anything new exists.
+    """
+
+    dataset_id: str
+    parent_dataset_id: str
+    plan_hash: str
+    operation_id: str
+    created: bool
+    source: PreviewDimensions
+    result: PreviewDimensions
+    effects: tuple[PreparationEffect, ...]
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "PreparationApplyResult":
+        """Validate an apply response, rejecting anything unexpected."""
+
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="apply response is not an object"
+            )
+        effects: list[PreparationEffect] = []
+        for entry in _required_entries(payload, "effects"):
+            if not isinstance(entry, dict):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE, detail="apply effect is malformed"
+                )
+            effects.append(PreparationEffect.from_payload(entry))
+        return cls(
+            dataset_id=_required_text(payload, "dataset_id"),
+            parent_dataset_id=_required_text(payload, "parent_dataset_id"),
+            plan_hash=_required_text(payload, "plan_hash"),
+            operation_id=_required_text(payload, "operation_id"),
+            created=_required_bool(payload, "created"),
+            source=PreviewDimensions.from_payload(_required_object(payload, "source")),
+            result=PreviewDimensions.from_payload(_required_object(payload, "result")),
+            effects=tuple(effects),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetVersion:
+    """One entry in a dataset's version chain."""
+
+    dataset_id: str
+    parent_dataset_id: str | None
+    plan_hash: str | None
+    operation_id: str | None
+    created_at: str
+    is_source: bool
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "DatasetVersion":
+        return cls(
+            dataset_id=_required_text(payload, "dataset_id"),
+            parent_dataset_id=_optional_text(payload, "parent_dataset_id"),
+            plan_hash=_optional_text(payload, "plan_hash"),
+            operation_id=_optional_text(payload, "operation_id"),
+            created_at=_required_text(payload, "created_at"),
+            is_source=_required_bool(payload, "is_source"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetVersions:
+    """A dataset's version chain, oldest first."""
+
+    dataset_id: str
+    complete: bool
+    versions: tuple[DatasetVersion, ...]
+
+    @property
+    def source(self) -> DatasetVersion | None:
+        """The uploaded dataset that begins the chain, when it is still live."""
+
+        for version in self.versions:
+            if version.is_source:
+                return version
+        return None
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "DatasetVersions":
+        """Validate a versions response, rejecting anything unexpected."""
+
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="versions payload is not an object"
+            )
+        versions: list[DatasetVersion] = []
+        for entry in _required_entries(payload, "versions"):
+            if not isinstance(entry, dict):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE, detail="version entry is malformed"
+                )
+            versions.append(DatasetVersion.from_payload(entry))
+        return cls(
+            dataset_id=_required_text(payload, "dataset_id"),
+            complete=_required_bool(payload, "complete"),
+            versions=tuple(versions),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class AskFilter:
     """One applied filter. The bound value is deliberately not exposed."""
@@ -854,6 +1435,155 @@ class ApiClient:
             "GET", f"/datasets/{quote(dataset_id, safe='')}/schema"
         )
         return DatasetSchema.from_payload(payload)
+
+    def get_dataset_metadata(self, dataset_id: str) -> DatasetMetadata:
+        """Return one dataset's stored metadata.
+
+        Used to make a derived version active without re-uploading anything: the
+        identifier comes from an Apply response, and the backend is the only
+        place that knows its row counts, columns, and expiry.
+        """
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+
+        payload = self._request_json("GET", f"/datasets/{quote(dataset_id, safe='')}")
+        metadata = DatasetMetadata.from_payload(payload)
+        if metadata.dataset_id != dataset_id:
+            # Opening a version must never activate a different dataset than the
+            # one the caller asked for, even if the backend answered with one.
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="metadata dataset id does not match the request",
+            )
+        return metadata
+
+    def get_quality(self, dataset_id: str) -> QualityReport:
+        """Return the backend's quality report for a dataset.
+
+        Every number comes from the backend's profiling pass; the frontend
+        renders them and never recomputes a count or a percentage.
+        """
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+
+        payload = self._request_json(
+            "GET", f"/datasets/{quote(dataset_id, safe='')}/quality"
+        )
+        return QualityReport.from_payload(payload)
+
+    def preview_preparation(
+        self,
+        dataset_id: str,
+        plan: Mapping[str, Any],
+        *,
+        limit: int = PREVIEW_DEFAULT_LIMIT,
+    ) -> PreparationPreview:
+        """Run a preparation plan without storing anything.
+
+        The request body is the plan itself — the endpoint takes no wrapper
+        object. ``limit`` is clamped to the range the endpoint accepts.
+        """
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        if not isinstance(plan, Mapping) or not plan:
+            raise ValueError("plan must be a non-empty mapping")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("limit must be an integer")
+
+        bounded = max(PREVIEW_MIN_LIMIT, min(PREVIEW_MAX_LIMIT, limit))
+        payload = self._request_json(
+            "POST",
+            f"/datasets/{quote(dataset_id, safe='')}/preparations/preview",
+            params={"limit": bounded},
+            json=dict(plan),
+        )
+        preview = PreparationPreview.from_payload(payload)
+        if preview.dataset_id != dataset_id:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="preview dataset id does not match the request",
+            )
+        return preview
+
+    def apply_preparation(
+        self,
+        dataset_id: str,
+        operation_id: str,
+        plan: Mapping[str, Any],
+    ) -> PreparationApplyResult:
+        """Store a plan as a new immutable version and return its metadata.
+
+        The body wraps the plan with the caller's operation identifier, which is
+        what makes a retry idempotent. ``201`` means this call created a version;
+        ``200`` means an identical earlier apply was replayed. Both are success,
+        and the result records which one happened.
+        """
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        if not isinstance(operation_id, str) or not operation_id:
+            raise ValueError("operation_id must be a non-empty string")
+        if not isinstance(plan, Mapping) or not plan:
+            raise ValueError("plan must be a non-empty mapping")
+
+        response = self._send(
+            "POST",
+            f"/datasets/{quote(dataset_id, safe='')}/preparations/apply",
+            json={"operation_id": operation_id, "plan": dict(plan)},
+        )
+        if response.status_code not in (200, 201):
+            self._require_success(response)
+            # A 2xx the contract does not define: refuse rather than guess.
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="apply returned an unknown status"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="apply response is not JSON"
+            ) from None
+
+        result = PreparationApplyResult.from_payload(payload)
+        if result.parent_dataset_id != dataset_id:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="apply parent dataset id does not match the request",
+            )
+        if result.operation_id != operation_id:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="apply operation id does not match the request",
+            )
+        created = response.status_code == 201
+        if result.created != created:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="apply status disagrees with its body",
+            )
+        return result
+
+    def get_versions(self, dataset_id: str) -> DatasetVersions:
+        """Return a dataset's version chain, oldest first."""
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+
+        payload = self._request_json(
+            "GET", f"/datasets/{quote(dataset_id, safe='')}/versions"
+        )
+        versions = DatasetVersions.from_payload(payload)
+        if versions.dataset_id != dataset_id:
+            # A chain for another dataset must never be rendered as this one's
+            # history or offer its entries as version-switch targets.
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="versions dataset id does not match the request",
+            )
+        return versions
 
     # -- transport ---------------------------------------------------------
     def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:

@@ -127,6 +127,58 @@ def test_profile_contains_missing_numeric_category_date_duplicate_and_outlier_st
     assert result["correlation_matrix"]["score"]["paired"] == pytest.approx(1.0)
 
 
+def test_profile_dataset_bounds_correlation_before_computing_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The optional limit must reach ``corr`` itself, not just the result."""
+
+    import pandas as pd
+
+    frame = pd.DataFrame(
+        {f"c{index}": [row + index for row in range(4)] for index in range(5)}
+    )
+    shapes: list[tuple[int, int]] = []
+    original = pd.DataFrame.corr
+
+    def spy(self, *args, **kwargs):
+        shapes.append(self.shape)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "corr", spy)
+
+    result = profile_dataset(frame, max_correlation_columns=3)
+
+    assert shapes == [(4, 3)]
+    assert list(result["correlation_matrix"]) == ["c0", "c1", "c2"]
+    for row in result["correlation_matrix"].values():
+        assert list(row) == ["c0", "c1", "c2"]
+
+
+def test_profile_dataset_correlates_every_numeric_column_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Omitting the argument keeps the historical, unbounded behaviour."""
+
+    import pandas as pd
+
+    frame = pd.DataFrame(
+        {f"c{index}": [row + index for row in range(4)] for index in range(5)}
+    )
+    shapes: list[tuple[int, int]] = []
+    original = pd.DataFrame.corr
+
+    def spy(self, *args, **kwargs):
+        shapes.append(self.shape)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "corr", spy)
+
+    result = profile_dataset(frame)
+
+    assert shapes == [(4, 5)]
+    assert len(result["correlation_matrix"]) == 5
+
+
 def test_session_storage_isolated_and_concurrent_reads_are_safe(tmp_path: Path) -> None:
     store = DatasetSessionStore(_settings(tmp_path))
     first = store.create_dataset("../../first.csv", BytesIO(CSV_CONTENT))
@@ -143,6 +195,24 @@ def test_session_storage_isolated_and_concurrent_reads_are_safe(tmp_path: Path) 
             )
         )
     assert results == [6] * 8
+
+
+def test_a_stored_dataset_must_match_its_metadata(tmp_path: Path) -> None:
+    store = DatasetSessionStore(_settings(tmp_path))
+    session = store.create_dataset("data.csv", BytesIO(CSV_CONTENT))
+    dataset_path = tmp_path / "sessions" / session.dataset_id / "dataset.csv"
+    assert len(store.load_dataset(session.dataset_id)) == 6
+
+    # The file is still readable, but it no longer describes the row count the
+    # metadata advertises. Serving it would make every endpoint disagree with
+    # GET /datasets/{id}.
+    dataset_path.write_bytes(
+        b"score,group,event_date,optional,paired\n"
+        b"1,alpha,2024-01-01,,2\n"
+    )
+
+    with pytest.raises(DatasetStorageError, match="does not match its metadata"):
+        store.load_dataset(session.dataset_id)
 
 
 def test_session_expiration_cleanup_is_confined_to_managed_storage(

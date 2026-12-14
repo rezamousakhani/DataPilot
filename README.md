@@ -2,7 +2,7 @@
 
 Turn business data into clear decisions.
 
-DataPilot turns questions about uploaded business data into validated analysis plans, deterministic results, and verified explanations. Phases 1–4 implement settings and safe logging, bounded CSV/XLSX ingestion and temporary sessions, a restricted DuckDB analysis engine, and optional AI planning and explanation behind FastAPI. Pandas and DuckDB compute the data values; the model selects operations and claim coordinates, never numerical answers. The Streamlit frontend covers a backend/workspace home page, upload and removal, a read-only data explorer, the AI analyst (question → validated plan → deterministic result → verified explanation) with tables and charts, and session-scoped history.
+DataPilot turns questions about uploaded business data into validated analysis plans, deterministic results, and verified explanations. Phases 1–4 implement settings and safe logging, bounded CSV/XLSX ingestion and temporary sessions, a restricted DuckDB analysis engine, and optional AI planning and explanation behind FastAPI. Phase 5 adds the Streamlit workspace with results, charts, and session history. Phase 6 adds aggregate data-quality reporting, declarative preparation plans, deterministic preview/apply, and copy-on-write dataset versions. Pandas and DuckDB compute the data values; the model selects operations and claim coordinates, never numerical answers. The Streamlit frontend covers a backend/workspace home page, upload and removal, a read-only data explorer, the Prepare workspace, the AI analyst (question → validated plan → deterministic result → verified explanation) with tables and charts, and session-scoped history.
 
 The supported runtime is Python 3.12. Install and run everything from the project virtual environment.
 
@@ -42,7 +42,7 @@ Streamlit:
 .\.venv\Scripts\python.exe -m streamlit run frontend/streamlit_app.py
 ```
 
-The frontend and the backend are separate processes. Start the API first, then Streamlit in a second terminal. The Home page reports backend connectivity, the backend URL, the active dataset, and how many analyses this session has recorded; it reads only `GET /health` and session state, never a dataset listing. The frontend reads the backend location from `DATAPILOT_API_BASE_URL` (default `http://127.0.0.1:8000`) and checks `GET /health` on the home page; it renders that page either way, so a missing backend is reported instead of crashing the UI. The Dataset page uploads a `.csv` or `.xlsx` file through `POST /datasets` and can delete the active dataset; the backend still enforces every format, size, and capacity limit. The Explorer page reads `GET /datasets/{id}/schema` and `GET /datasets/{id}/preview?limit=N` and renders both responses as returned: it shows the backend's column kinds and the first N rows (N is 10–100), and performs no calculation of its own. Because that endpoint is a head-of-table preview with no offset, the Explorer offers no pagination. The Analyst page posts the question to `POST /datasets/{id}/ask` and renders only what the backend returns — the verified explanation, the deterministic result, and the plan summary — with no client-side computation. It requires `DATAPILOT_AI_ENABLED=true` and a provider key in the backend environment; when AI is disabled the page explains how to enable it instead of failing silently. The History page lists the analyses recorded during the session and re-renders a stored result on request.
+The frontend and the backend are separate processes. Start the API first, then Streamlit in a second terminal. The Home page reports backend connectivity, the backend URL, the active dataset, and how many analyses this session has recorded; it reads only `GET /health` and session state, never a dataset listing. The frontend reads the backend location from `DATAPILOT_API_BASE_URL` (default `http://127.0.0.1:8000`) and checks `GET /health` on the home page; it renders that page either way, so a missing backend is reported instead of crashing the UI. The Dataset page uploads a `.csv` or `.xlsx` file through `POST /datasets` and can delete the active dataset; the backend still enforces every format, size, and capacity limit. The Explorer page reads `GET /datasets/{id}/schema` and `GET /datasets/{id}/preview?limit=N` and renders both responses as returned: it shows the backend's column kinds and the first N rows (N is 10–100), and performs no calculation of its own. Because that endpoint is a head-of-table preview with no offset, the Explorer offers no pagination. The Prepare page reads the aggregate `GET /datasets/{id}/quality` report, assembles a declarative plan from allowlisted widgets, and sends it to `POST /datasets/{id}/preparations/preview` and `POST /datasets/{id}/preparations/apply`; it renders backend counts and rows only, and Apply requires explicit confirmation. `GET /datasets/{id}/versions` supplies the version list and switching targets. The Analyst page posts the question to `POST /datasets/{id}/ask` and renders only what the backend returns — the verified explanation, the deterministic result, and the plan summary — with no client-side computation. It requires `DATAPILOT_AI_ENABLED=true` and a provider key in the backend environment; when AI is disabled the page explains how to enable it instead of failing silently. The History page lists the analyses recorded during the session and re-renders a stored result on request.
 
 ### Results and charts
 
@@ -81,6 +81,10 @@ Uploads are staged in random, temporary session directories and are never retain
 | `GET` | `/datasets/{dataset_id}/preview?limit=20` | First rows (`limit` 1–100) |
 | `GET` | `/datasets/{dataset_id}/profile` | Column statistics, duplicates, correlations |
 | `GET` | `/datasets/{dataset_id}/schema` | Column names with analysis kinds (`numeric`, `datetime`, `boolean`, `string`) |
+| `GET` | `/datasets/{dataset_id}/quality` | Bounded aggregate quality report |
+| `POST` | `/datasets/{dataset_id}/preparations/preview?limit=20` | Preview a preparation plan without storing it |
+| `POST` | `/datasets/{dataset_id}/preparations/apply` | Store a preparation plan as a new dataset version |
+| `GET` | `/datasets/{dataset_id}/versions` | Ancestor version chain, oldest first |
 | `POST` | `/datasets/{dataset_id}/analysis` | Run one deterministic analysis plan |
 | `POST` | `/datasets/{dataset_id}/plan` | Ask a question; returns a validated plan or an explicit refusal (AI only, never executes) |
 | `POST` | `/datasets/{dataset_id}/ask` | Ask a question; plans, executes, and returns a verified explanation (AI only) |
@@ -89,6 +93,44 @@ Uploads are staged in random, temporary session directories and are never retain
 Both AI routes are registered regardless of configuration; when AI is disabled they return `503 ai_disabled` before dataset access. `/ask` executes only a dataset-validated plan. Its analysis values and explanation text come from the deterministic engine and renderer, not model arithmetic. Its `plan` is a public summary with value-free filter descriptions, not an executable plan; `/plan` retains the full executable plan contract.
 
 Metadata `columns[].data_type` reports the stored Pandas dtype. Use `/schema` for the coarse analysis kind that plan validation actually enforces.
+
+## Data preparation and versions
+
+Phase 6 adds a declarative preparation vocabulary. A plan has `version: 1` and 1–20 operations. Shape errors (unknown operations, extra fields, duplicate column lists, non-finite or oversized values) return HTTP 422; a plan that is valid in shape but wrong for the dataset returns `400 invalid_preparation_plan`. Dataset-aware validation simulates the schema after each operation, so a rename or drop is visible to later steps.
+
+| `kind` | Fields | Effect |
+| --- | --- | --- |
+| `drop_duplicates` | `columns` (optional) | Keep the first row of each duplicate; `null`/omitted compares all columns |
+| `drop_missing` | `how` (`any`/`all`), `columns` (optional) | Drop rows with missing values in the selected columns |
+| `fill_missing` | `column`, `value` | Fill a scalar into one column; datetime, interval, and timedelta columns are refused, as is a float fill for an integer column |
+| `trim_text` | `columns` | Strip plain text columns; categorical columns are refused rather than retyped |
+| `drop_columns` | `columns` | Remove named columns; a plan that removes every column is refused |
+| `rename_column` | `column`, `new_name` | Rename one column to a name that does not already exist |
+| `filter_rows` | `column`, `operator`, `value` or `values` | Keep matching rows using `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `is_null`, or `not_null` |
+
+Ordered comparisons are numeric only. `in` and `not_in` preserve exact text values, including leading/trailing spaces, and skip blank lines in the frontend; a literal `""` means an empty string. In preparation, `eq`, ordered comparisons, `in`, and `not_in` never match a null; `ne` does, and `not_in` excludes nulls. A plan that leaves zero rows or zero columns is refused because the session format cannot store an empty dataset.
+
+Plan bounds: 20 operations, 50 columns per operation, 50 `in`/`not_in` values, and 1,000 characters per text value.
+
+`GET /datasets/{id}/quality` returns aggregate-only facts from the same profiling engine used elsewhere: row/column counts, missing cells, duplicate rows, per-column summaries, up to 20 numeric columns in the correlation matrix, and at most 100 warnings. Truncation is reported in the payload; quality never returns a dataset row, cell value, or storage path.
+
+Preview is read-only: `POST /datasets/{id}/preparations/preview?limit=N` runs the plan on a copy, returns at most 100 rows (default 20), the resulting column kinds, per-operation row/column effects, the plan hash, and a `truncated` flag. It creates no dataset and changes no session state. Apply is a separate, explicitly confirmed action:
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:8000/datasets/<dataset_id>/preparations/preview?limit=20" `
+  -H "Content-Type: application/json" `
+  -d '{"version":1,"operations":[{"kind":"drop_duplicates"}]}'
+
+curl.exe -X POST "http://127.0.0.1:8000/datasets/<dataset_id>/preparations/apply" `
+  -H "Content-Type: application/json" `
+  -d '{"operation_id":"op-20261213-01","plan":{"version":1,"operations":[{"kind":"drop_duplicates"}]}}'
+```
+
+`operation_id` is 8–64 characters from `[A-Za-z0-9_-]`. Applying the same plan under the same operation id to the same dataset replays the original version with HTTP 200 and `created: false`; a new version returns HTTP 201 and `created: true`. Reusing the id with a different plan or source, or replaying a result that has since expired, returns `409 preparation_conflict`. If the frontend cannot learn the outcome because of a timeout or unavailable backend, it marks the attempt uncertain and retries the **same stored plan and id**, never a different plan. Starting a new preparation is a separate explicit action.
+
+Apply is copy-on-write: the source is never overwritten. The derived dataset gets a new id and records its parent id, plan hash, operation id, and bounded operation effects. `GET /datasets/{id}/versions` returns the live ancestor chain oldest-first and a `complete` flag; an expired or deleted ancestor makes the chain incomplete rather than silently changing its contents. Switching versions is a frontend session selection — the backend has no active-dataset pointer. The Prepare page can open any listed version and return to the original when it is still live. Because the chain is ancestor-only, a newly created child is not listed in its parent's history; the Apply result keeps its id visible and offers an explicit **Open this version** action until that state is reset.
+
+A derived version is written as compact CSV when every value survives that round-trip, and otherwise as typed JSON. Stored metadata records the explicit type of every column, including categorical labels, ordering, and label dtype, so a reload restores the original types. Legacy metadata with only the word `category` is read-only and refused when it cannot be restored safely; new metadata is never written in that form. A loaded file whose columns or row count no longer match its metadata is refused instead of being served with wrong counts. The idempotency index keeps up to 500 accepted operations; a crash between writing a version and recording its id is reconciled on retry, and ambiguous or unreadable candidates fail closed. As with sessions and analysis slots, the store lock and index are process-local: run exactly one Uvicorn worker.
 
 ## AI planning and explanation
 
@@ -278,4 +320,4 @@ If pytest cannot clean up its temporary directory on Windows, use a project-loca
 
 ## Layout
 
-`src/datapilot/core` holds settings, errors, and logging. `src/datapilot/data` holds ingestion, profiling, and temporary sessions. `src/datapilot/analysis` holds the plan schema, validation, restricted compiler, and execution engine. `src/datapilot/ai` holds the provider, secure planning context, separate prompts/services, bounded explanation payload, claim validation, and rendering. `src/datapilot/api` is the FastAPI orchestration adapter. `src/datapilot/schemas` holds strict AI and HTTP contracts. `frontend/` is the Streamlit adapter: an HTTP client, session state, analysis history (`history.py`), pure chart eligibility (`charts.py`), the result renderer (`results.py`), and one module per view. See [docs/architecture.md](docs/architecture.md) for the dependency boundaries.
+`src/datapilot/core` holds settings, errors, and logging. `src/datapilot/data` holds ingestion, profiling, and temporary sessions. `src/datapilot/preparation` holds the declarative plan schema, dataset-aware validation, and deterministic Pandas execution. `src/datapilot/analysis` holds the plan schema, validation, restricted compiler, and execution engine. `src/datapilot/ai` holds the provider, secure planning context, separate prompts/services, bounded explanation payload, claim validation, and rendering. `src/datapilot/api` is the FastAPI orchestration adapter. `src/datapilot/schemas` holds strict AI and HTTP contracts. `frontend/` is the Streamlit adapter: an HTTP client, session state, analysis history (`history.py`), pure chart eligibility (`charts.py`), the result renderer (`results.py`), plan/attempt helpers (`prepare.py`), and one module per view including `views/prepare.py`. See [docs/architecture.md](docs/architecture.md) for the dependency boundaries.

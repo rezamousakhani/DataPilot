@@ -162,9 +162,12 @@ def test_every_registered_page_has_a_unique_url_path(
         "Home",
         "Dataset",
         "Explorer",
+        "Prepare",
         "Analyst",
         "History",
     ]
+    # The default page's path is empty; the others are addressable by path.
+    assert "prepare" in paths
 
 
 # ---------------------------------------------------------------------------

@@ -155,6 +155,10 @@ def render() -> None:
         return
 
     _render_dataset_summary(metadata)
+    st.caption(
+        "Cleaning this dataset and managing its versions happens on the "
+        "Prepare page."
+    )
     st.divider()
     _render_schema(data.schema)
     st.divider()

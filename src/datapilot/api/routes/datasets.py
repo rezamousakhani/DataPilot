@@ -5,8 +5,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile, status
 
+from datapilot.api.quality import MAX_CORRELATION_COLUMNS, build_dataset_quality
 from datapilot.data.ingestion import json_safe_value
-from datapilot.data.profiling import describe_columns, profile_dataset
+from datapilot.data.profiling import (
+    describe_columns,
+    profile_dataset,
+    select_numeric_columns,
+)
 from datapilot.data.session_store import DatasetMetadata, DatasetSessionStore
 from datapilot.schemas.datasets import (
     ColumnMetadata,
@@ -16,6 +21,7 @@ from datapilot.schemas.datasets import (
     DatasetProfileResponse,
     DatasetSchemaResponse,
 )
+from datapilot.schemas.quality import DatasetQualityResponse
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
@@ -125,6 +131,31 @@ def get_dataset_schema(request: Request, dataset_id: str) -> DatasetSchemaRespon
             ColumnSchema(name=column.name, kind=column.kind)
             for column in describe_columns(frame)
         ],
+    )
+
+
+@router.get(
+    "/{dataset_id}/quality",
+    response_model=DatasetQualityResponse,
+)
+def get_dataset_quality(
+    request: Request,
+    dataset_id: str,
+) -> DatasetQualityResponse:
+    """Return a bounded quality report for one stored dataset.
+
+    Profiling is the single calculation pass, and the correlation bound is
+    applied inside it before the matrix is computed. This route only loads the
+    dataset through the store and projects that output. The handler is
+    synchronous, so the expensive work runs in the threadpool rather than on the
+    event loop, matching the existing profile and schema routes.
+    """
+
+    frame = _store(request).load_dataset(dataset_id)
+    return build_dataset_quality(
+        dataset_id,
+        profile_dataset(frame, max_correlation_columns=MAX_CORRELATION_COLUMNS),
+        numeric_columns_total=len(select_numeric_columns(frame).columns),
     )
 
 

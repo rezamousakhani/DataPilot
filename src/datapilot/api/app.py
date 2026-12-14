@@ -20,6 +20,7 @@ from datapilot.api.middleware import RequestBodyLimitMiddleware
 from datapilot.api.routes.ai import router as ai_router
 from datapilot.api.routes.analysis import router as analysis_router
 from datapilot.api.routes.datasets import router as datasets_router
+from datapilot.api.routes.preparations import router as preparations_router
 from datapilot.core.errors import DataPilotError
 from datapilot.core.logging import configure_logging
 from datapilot.core.settings import Settings, get_settings
@@ -271,6 +272,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(datasets_router)
+    app.include_router(preparations_router)
     app.include_router(analysis_router)
     app.include_router(ai_router)
     return app

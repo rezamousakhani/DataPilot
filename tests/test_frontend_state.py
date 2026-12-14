@@ -135,3 +135,52 @@ def test_history_selection_is_not_cleared_with_the_dataset() -> None:
 
     assert state.HISTORY_SELECTION not in state.ACTIVE_DATASET_KEYS
     assert state.ANALYSIS_HISTORY not in state.ACTIVE_DATASET_KEYS
+
+
+def test_switching_datasets_clears_every_dataset_scoped_key() -> None:
+    store: dict[str, Any] = {}
+    state.initialize_state(store)
+    store[state.DATASET_ID] = "a" * 32
+    store[state.DATASET_METADATA] = {"filename": "a.csv"}
+    store[state.DATASET_SCHEMA] = object()
+    store[state.DATASET_PREVIEW] = {"rows": []}
+    store[state.PREPARE_PLAN] = [{"kind": "drop_duplicates"}]
+    store[state.PREPARE_PREVIEW] = {"dataset_id": "a" * 32}
+    store[state.PREPARE_ATTEMPT] = object()
+    store[state.PREPARE_STATUS] = "applied"
+    store[state.PREPARE_RESULT] = object()
+    store[state.PREPARE_ERROR] = "safe message"
+    store[state.PREPARE_VERSIONS] = {"dataset_id": "a" * 32}
+
+    state.set_active_dataset("b" * 32, {"filename": "b.csv"}, store)
+
+    assert store[state.DATASET_ID] == "b" * 32
+    assert store[state.DATASET_METADATA] == {"filename": "b.csv"}
+    for key in (
+        state.DATASET_SCHEMA,
+        state.DATASET_PREVIEW,
+        state.PREPARE_PLAN,
+        state.PREPARE_PREVIEW,
+        state.PREPARE_ATTEMPT,
+        state.PREPARE_RESULT,
+        state.PREPARE_ERROR,
+        state.PREPARE_VERSIONS,
+    ):
+        assert store[key] == state.DEFAULTS[key], key
+    assert store[state.PREPARE_STATUS] == "idle"
+
+
+def test_setting_the_same_dataset_active_keeps_preparation_state() -> None:
+    store: dict[str, Any] = {}
+    state.initialize_state(store)
+    store[state.DATASET_ID] = "a" * 32
+    store[state.DATASET_METADATA] = {"filename": "a.csv"}
+    store[state.PREPARE_PLAN] = [{"kind": "drop_duplicates"}]
+    store[state.PREPARE_STATUS] = "uncertain"
+    store[state.PREPARE_ATTEMPT] = object()
+
+    state.set_active_dataset("a" * 32, {"filename": "a.csv"}, store)
+
+    assert store[state.PREPARE_PLAN] == [{"kind": "drop_duplicates"}]
+    assert store[state.PREPARE_STATUS] == "uncertain"
+    assert store[state.PREPARE_ATTEMPT] is not None

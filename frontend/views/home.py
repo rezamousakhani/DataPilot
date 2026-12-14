@@ -85,8 +85,9 @@ def _render_workspace() -> None:
         rows.metric("Rows", f"{metadata.row_count:,}")
         columns.metric("Columns", f"{metadata.column_count:,}")
         st.caption(
-            "Use the Explorer page to inspect the columns and sample rows, or "
-            "the Analyst page to ask a question about it."
+            "Use the Explorer page to inspect the columns and sample rows, the "
+            "Prepare page to clean and version it, or the Analyst page to ask a "
+            "question about it."
         )
     else:
         st.info(

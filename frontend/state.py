@@ -41,6 +41,31 @@ HISTORY_SELECTION = f"{STATE_PREFIX}history_selection"
 #: Rotated after history is cleared, so the confirmation checkbox comes back
 #: unchecked instead of remembering the previous confirmation.
 HISTORY_CLEAR_NONCE = f"{STATE_PREFIX}history_clear_nonce"
+#: The preparation plan being built, as a list of operation payloads.
+PREPARE_PLAN = f"{STATE_PREFIX}prepare_plan"
+#: The last quality report, tagged with the dataset it describes.
+PREPARE_QUALITY = f"{STATE_PREFIX}prepare_quality"
+#: The last preview, tagged with the dataset and exact plan it was run for.
+PREPARE_PREVIEW = f"{STATE_PREFIX}prepare_preview"
+#: The current Apply attempt (see ``frontend.prepare.Attempt``).
+PREPARE_ATTEMPT = f"{STATE_PREFIX}prepare_attempt"
+#: Where the current attempt stands: idle, applying, applied, conflict,
+#: uncertain, or failed.
+PREPARE_STATUS = f"{STATE_PREFIX}prepare_status"
+#: The result of the last successful Apply, kept so a rerun can still show it.
+PREPARE_RESULT = f"{STATE_PREFIX}prepare_result"
+#: The safe message for the last failed apply, kept across the rerun that
+#: renders the attempt's recovery controls.
+PREPARE_ERROR = f"{STATE_PREFIX}prepare_error"
+#: The version chain fetched for the active dataset, tagged with its id.
+PREPARE_VERSIONS = f"{STATE_PREFIX}prepare_versions"
+#: The version selected in the history selector. A widget key, so it stays out
+#: of ``ACTIVE_DATASET_KEYS``; the view clears it before rendering when the
+#: stored identifier is no longer one of the options.
+PREPARE_VERSION_CHOICE = f"{STATE_PREFIX}prepare_version_choice"
+#: How many rows the preparation preview asks for. A widget key, so it stays
+#: out of ``ACTIVE_DATASET_KEYS`` for the same reason as ``EXPLORER_LIMIT``.
+PREPARE_LIMIT = f"{STATE_PREFIX}prepare_limit"
 
 #: Every key this module owns, with the value a new session starts from.
 DEFAULTS: dict[str, Any] = {
@@ -57,6 +82,17 @@ DEFAULTS: dict[str, Any] = {
     ASK_NONCE: 0,
     HISTORY_SELECTION: None,
     HISTORY_CLEAR_NONCE: 0,
+    PREPARE_PLAN: [],
+    PREPARE_QUALITY: None,
+    PREPARE_PREVIEW: None,
+    PREPARE_ATTEMPT: None,
+    PREPARE_STATUS: "idle",
+    PREPARE_RESULT: None,
+    PREPARE_ERROR: None,
+    PREPARE_VERSIONS: None,
+    PREPARE_VERSION_CHOICE: None,
+    # Mirrors ``api_client.PREVIEW_DEFAULT_LIMIT``; a test keeps them equal.
+    PREPARE_LIMIT: 20,
 }
 
 #: The subset that describes the active dataset. Resetting these keeps the
@@ -69,6 +105,17 @@ ACTIVE_DATASET_KEYS: tuple[str, ...] = (
     DATASET_METADATA,
     DATASET_SCHEMA,
     DATASET_PREVIEW,
+    # A plan, its preview, and its Apply attempt all belong to one dataset, so
+    # detaching the dataset detaches them too. ``PREPARE_LIMIT`` is a widget key
+    # and is deliberately excluded, like ``CONFIRM_DELETE`` above.
+    PREPARE_PLAN,
+    PREPARE_QUALITY,
+    PREPARE_PREVIEW,
+    PREPARE_ATTEMPT,
+    PREPARE_STATUS,
+    PREPARE_RESULT,
+    PREPARE_ERROR,
+    PREPARE_VERSIONS,
 )
 
 
@@ -113,9 +160,21 @@ def set_active_dataset(
     metadata: Any,
     state: MutableMapping[str, Any] | None = None,
 ) -> None:
-    """Record the dataset the workspace is currently working on."""
+    """Record the dataset the workspace is currently working on.
+
+    Switching to a *different* dataset resets every dataset-scoped key — the
+    cached schema, the preview, and the preparation plan, preview, attempt,
+    status, and result — so nothing produced for the previous dataset can be
+    shown against the new one. Setting the same dataset active again is
+    idempotent: an in-progress preparation survives a same-dataset transition.
+    """
 
     target = _target(state)
+    if target.get(DATASET_ID) != dataset_id:
+        for key in ACTIVE_DATASET_KEYS:
+            if key in (DATASET_ID, DATASET_METADATA):
+                continue
+            target[key] = copy.deepcopy(DEFAULTS[key])
     target[DATASET_ID] = dataset_id
     target[DATASET_METADATA] = metadata
     target[CONFIRM_DELETE] = False

@@ -1,6 +1,6 @@
 # DataPilot architecture
 
-DataPilot is a modular monolith. Phase 1 established configuration, safe logging, and package boundaries; Phase 2 added ingestion, profiling, and temporary sessions; Phase 3 added restricted deterministic analysis; Phase 4 adds optional AI planning, verified explanation, and `/ask` orchestration; Phase 5 adds the Streamlit frontend (upload, explorer, analyst, result presentation, and in-session history). Data and analysis own computation. FastAPI owns HTTP orchestration; the frontend is a presentation-only HTTP client.
+DataPilot is a modular monolith. Phase 1 established configuration, safe logging, and package boundaries; Phase 2 added ingestion, profiling, and temporary sessions; Phase 3 added restricted deterministic analysis; Phase 4 adds optional AI planning, verified explanation, and `/ask` orchestration; Phase 5 adds the Streamlit frontend (upload, explorer, analyst, result presentation, and in-session history); Phase 6 adds aggregate quality reporting, declarative data preparation, and copy-on-write dataset versions. Data and analysis own computation. FastAPI owns HTTP orchestration; the frontend is a presentation-only HTTP client.
 
 ## Modules
 
@@ -9,6 +9,7 @@ DataPilot is a modular monolith. Phase 1 established configuration, safe logging
 | `datapilot.core` | Settings, application errors, structured logging, secret redaction | Pydantic and the standard library |
 | `datapilot.api` | HTTP adapter, health/dataset/analysis/plan/ask routes, lifespan and safe errors | Core, data, analysis, AI, schemas, FastAPI |
 | `datapilot.data` | Safe CSV/XLSX ingestion, column typing, Pandas profiling, isolated temporary dataset sessions | `datapilot.core`, Pandas, openpyxl |
+| `datapilot.preparation` | Declarative preparation plan schema, sequential dataset-aware validation, deterministic Pandas execution | `datapilot.core`, `datapilot.data`, Pandas |
 | `datapilot.analysis` | Analysis plan schema, plan validation, restricted query compilation, bounded execution, structured results | `datapilot.core`, `datapilot.data`, Pandas, DuckDB |
 | `datapilot.schemas` | Strict AI envelopes/claims and public HTTP contracts | Pydantic, analysis contracts |
 | `frontend` | Workspace UI adapter: HTTP client, session state, chart eligibility, result rendering | Streamlit, httpx; no `datapilot` implementation module |
@@ -167,6 +168,34 @@ Injection can affect relevance (which valid plan the model selects), but cannot 
 
 This repository is suitable for the documented trusted, single-worker deployment only. It has no authentication, tenant ownership enforcement, distributed coordination, external rate limiter, reverse-proxy policy, or live-provider certification. Production operators must supply access control, TLS, request/rate limits, storage quotas, and egress policy; provider URLs are operator-controlled and may use HTTP for local testing. HTTP timeouts are operation/inactivity bounds, not an end-to-end SLA. Pandas preprocessing and response decompression are not hard process-memory quotas. Group-by ties with a non-unique explicit ordering retain the existing Phase 3 limitation; top-N appends deterministic tie-breakers.
 
+## Data preparation (Phase 6)
+
+Preparation is a second declarative vocabulary, deliberately separate from analysis plans and AI output. `datapilot.preparation.plan` defines strict Pydantic models for seven operations: drop duplicates, drop missing, fill missing, trim text, drop columns, rename a column, and filter rows. The plan carries `version: 1`, 1–20 operations, closed operators, unique column lists, bounded values, and a canonical SHA-256 hash. Nothing in the model accepts SQL, Python, a callable name, or a free-form predicate.
+
+### Validation and execution
+
+`datapilot.preparation.validation.validate_plan` simulates the schema after each operation. It rejects unknown columns, unsafe fill combinations, trimming of non-plain-text columns, removal of every column, and comparisons whose operator has no meaning for the column kind. `datapilot.preparation.operations.execute_plan` validates before copying, applies operations in order to a `DataFrame.copy()`, and refuses a zero-row or zero-column result. Effects contain counts and column names only; no row value is duplicated into metadata. Preview and Apply call the same engine, so a stored version is the plan that was previewed.
+
+### Quality projection
+
+`datapilot.api.quality` projects `profile_dataset` into the aggregate-only `/quality` contract. It adds no second engine: totals and percentages derive from profiled counts. Correlation is bounded to 20 numeric columns *before* matrix computation, and warnings are bounded to 100 entries. `truncated` is decided from the pre-bound numeric column count. No cell, row, frequent value, or storage path is returned.
+
+### Preview, Apply, and idempotency
+
+`POST /datasets/{id}/preparations/preview?limit=1..100` is read-only: it loads one snapshot, executes on a copy, serializes every sample cell through `json_safe_value`, and returns dimensions, column kinds, effects, warnings, the plan hash, and a truthful `truncated` flag.
+
+`POST /datasets/{id}/preparations/apply` takes `{operation_id, plan}`. The store checks the operation index under one process-local lock before creating anything. An identical replay returns the original version with HTTP 200 and `created: false`; a different plan, different source, or an expired result returns `409 preparation_conflict`. A crash after the version is written but before the index is recorded is reconciled by matching operation id, source, plan hash, and loadability; multiple readable matches fail closed. The index keeps at most 500 accepted ids and refuses to forget one. The frontend preserves the id through uncertain attempts and retries the stored plan, never a changed one.
+
+### Versions and storage
+
+Apply creates a new immutable dataset id and stores `parent_dataset_id`, `plan_hash`, `operation_id`, and bounded effects. The source is read-only. A frame is written as CSV when all values survive that round-trip; otherwise it is written as typed JSON with tagged timestamps and durations. `column_types` records every dtype, including categorical labels, ordering, and label dtype, and `_restore_column_types` rebuilds it on load. Legacy metadata carrying only `category` is read-only and refused when it cannot be restored safely. `load_dataset` also checks that the restored columns and row count match metadata before serving the frame.
+
+`GET /datasets/{id}/versions` walks parent links, returns the live chain oldest-first, and sets `complete: false` when an ancestor is missing, expired, cyclic, or beyond the depth bound. The backend has no active-dataset pointer: opening a version is a frontend session choice made only after that version's own metadata loads successfully. Deleting or expiring a dataset never rewrites another version. Because the response is an ancestor chain, a child is not listed in its parent's history; the Apply result keeps the new id visible and offers an explicit open action while that result remains in session state.
+
+### Limits and failure modes
+
+The store, operation index, analysis slots, and AI slots use process-local locks and counters, so the application supports exactly one Uvicorn worker. Session capacity, storage bytes, upload size, dataset dimensions, preview size, plan operations, operation id records, version depth, and quality payloads are all bounded. Partial uploads and failed applies remove the directory they created. Malformed metadata, links outside the managed root, unexpected session contents, and unreadable operation indexes fail closed. Version lineage can become incomplete when TTL cleanup removes an ancestor; the UI reports that state instead of guessing.
+
 ## Frontend presentation (Phase 5)
 
 The Streamlit app is a pure presentation adapter. It reaches the backend only through `frontend/api_client.py`, holds no credential, imports no `datapilot` module, and computes no statistic. Boundary tests enforce the import rules and forbid `unsafe_allow_html=True`. The Home page is the only page that probes `GET /health`; it summarises the active dataset and the session's recorded-analysis count from session state and never requests a dataset listing.
@@ -179,7 +208,8 @@ frontend/
   history.py      in-session analysis records: creation, ordering, validation
   charts.py       pure chart eligibility + chart rows (no Streamlit, no HTTP)
   results.py      result layout: explanation, metrics, table, chart, metadata
-  views/          home, dataset, explorer, analyst, history (one page each)
+  prepare.py      pure plan construction and operation-id attempt helpers
+  views/          home, dataset, explorer, prepare, analyst, history (one page each)
 ```
 
 ### Result presentation
@@ -203,6 +233,8 @@ Charts plot only returned rows. No aggregate, total, ranking, or interpolated po
 
 The schema is fetched once per dataset and cached; a schema failure degrades to value-only eligibility instead of failing the answer. API failures reuse the typed frontend errors and fixed user messages — no backend body, stack trace, or internal detail is rendered. A chart shape the renderer cannot handle is caught at the presentation boundary and reported as "a chart could not be drawn", never as a lost result.
 
+The Prepare workspace follows the same adapter boundary. Its widget values become a restricted plan payload; the browser never changes a value, recomputes an effect, or decides plan validity. A preview authorises only the exact plan it was run for, and Apply is disabled until the user confirms that a new version will be created. `PREPARE_ATTEMPT` binds an operation id to one dataset and plan; timeout and unavailable failures mark the attempt uncertain, and the retry replays the stored request so a dropped response cannot create a second version. The client validates response identity as well as shape: metadata, preview, apply, and versions responses whose dataset id (or apply operation id) does not match the request are rejected as `INVALID_RESPONSE`. Version history is cached per active dataset, refreshes explicitly, and opens a target only after fetching that target's metadata; a failed fetch leaves the active dataset unchanged.
+
 Tests drive the real `AppTest` widget tree and decode the chart element's Arrow data, so chart correctness is asserted against the rows the chart would actually draw.
 
 ### History
@@ -215,4 +247,4 @@ History is deliberately outside `ACTIVE_DATASET_KEYS`. Switching, clearing, or d
 
 `state.cached_schema` is dataset-scoped: a schema cached for one dataset is never returned for another, so chart eligibility for a historical entry uses that entry's schema or, failing that, the returned values alone.
 
-Tests use controlled external providers/transports while running real internal schema validation, deterministic analysis, payload construction, and rendering. Schema, provider, planning, explanation, API, security, boundary, dataset, and concurrency suites run offline. Windows link-dependent skips and the existing TestClient deprecation warning are reported, not hidden. No forecasting or reporting capability is implemented in Phase 4; Phase 5 adds the frontend presentation described above.
+Tests use controlled external providers/transports while running real internal schema validation, deterministic analysis, payload construction, preparation execution, and rendering. Schema, provider, planning, explanation, API, security, boundary, dataset, preparation, and concurrency suites run offline. Windows link-dependent skips and the existing TestClient deprecation warning are reported, not hidden. No forecasting or reporting capability is implemented; Phase 5 adds the frontend presentation and Phase 6 the preparation/versioning workflow described above.
