@@ -112,11 +112,14 @@ def _captions(app: AppTest) -> str:
 # ---------------------------------------------------------------------------
 
 
-def test_empty_history_explains_how_to_create_one() -> None:
+def test_empty_history_explains_what_is_recorded() -> None:
     app = _render([])
 
     assert list(app.exception) == []
-    assert any("No analyses have been recorded" in info.value for info in app.info)
+    message = " ".join(info.value for info in app.info)
+    assert "No analyses have been recorded" in message
+    assert "AI Analyst (/ask) results" in message
+    assert "deterministic demo runs are not" in message
     assert len(app.selectbox) == 0
     assert len(app.dataframe) == 0
 

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 import streamlit as st
 
+from frontend import navigation
 from frontend import state as state_module
 from frontend.api_client import (
     PREVIEW_MAX_LIMIT,
@@ -117,8 +118,11 @@ def _render_empty() -> None:
     st.title("Data Explorer")
     st.caption("Inspect the columns and sample rows of the active dataset.")
     st.info(
-        "No dataset is active. Upload a CSV or Excel file on the Dataset page "
-        "to explore it here."
+        "No dataset is active. Load a sample dataset or upload a CSV or Excel "
+        "file on the Dataset page to explore it here."
+    )
+    navigation.page_link(
+        "dataset", label="Go to the Dataset page", icon="📁"
     )
 
 
@@ -158,6 +162,12 @@ def render() -> None:
     st.caption(
         "Cleaning this dataset and managing its versions happens on the "
         "Prepare page."
+    )
+    navigation.page_link(
+        "prepare", label="Review quality and prepare this dataset", icon="🧹"
+    )
+    navigation.page_link(
+        "analyst", label="Ask a question about this dataset", icon="💬"
     )
     st.divider()
     _render_schema(data.schema)

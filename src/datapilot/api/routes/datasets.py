@@ -1,7 +1,8 @@
 """Dataset upload and temporary-session endpoints."""
 
 import asyncio
-from typing import Annotated
+from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile, status
 
@@ -24,6 +25,51 @@ from datapilot.schemas.datasets import (
 from datapilot.schemas.quality import DatasetQualityResponse
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
+
+_EXPORT_MEDIA_TYPES = {
+    "csv": "text/csv",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+
+def _download_name(filename: str, extension: str) -> str:
+    """A single safe path segment for ``Content-Disposition``.
+
+    The stored filename is untrusted display text: only its final segment is
+    used, path separators and header-breaking characters are removed, and the
+    extension is chosen by the server rather than copied from the request.
+    """
+
+    base = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    stem, dot, _suffix = base.rpartition(".")
+    if not dot or not stem:
+        stem = base
+    cleaned = "".join(
+        character
+        for character in stem
+        if character.isprintable()
+        and character not in '/\\"\r\n'
+        and ord(character) >= 0x20
+    ).strip(" .")
+    cleaned = cleaned[:120].rstrip(" .") or "dataset"
+    return f"{cleaned}.{extension}"
+
+
+def _content_disposition(filename: str) -> str:
+    """An ASCII-safe header with an RFC 5987 UTF-8 filename for other names."""
+
+    stem, _dot, extension = filename.rpartition(".")
+    ascii_stem = "".join(
+        character
+        if 32 <= ord(character) < 127 and character not in '"\\'
+        else "_"
+        for character in stem
+    ).strip(" ._") or "dataset"
+    ascii_name = f"{ascii_stem}.{extension}" if extension else ascii_stem
+    return (
+        f'attachment; filename="{ascii_name}"; '
+        f"filename*=UTF-8''{quote(filename, safe='')}"
+    )
 
 
 def _store(request: Request) -> DatasetSessionStore:
@@ -156,6 +202,35 @@ def get_dataset_quality(
         dataset_id,
         profile_dataset(frame, max_correlation_columns=MAX_CORRELATION_COLUMNS),
         numeric_columns_total=len(select_numeric_columns(frame).columns),
+    )
+
+
+@router.get("/{dataset_id}/export")
+def export_dataset(
+    request: Request,
+    dataset_id: str,
+    file_format: Annotated[
+        Literal["csv", "xlsx"] | None, Query(alias="format")
+    ] = None,
+) -> Response:
+    """Download the stored snapshot as CSV or XLSX.
+
+    The response is the canonical stored file when it already matches the
+    requested format; otherwise the stored frame is serialised in memory. The
+    source is never modified, and expired or unknown datasets return the same
+    safe errors as every other dataset read.
+    """
+
+    data, metadata, chosen = _store(request).export_dataset(dataset_id, file_format)
+    name = _download_name(metadata.filename, chosen)
+    return Response(
+        content=data,
+        media_type=_EXPORT_MEDIA_TYPES[chosen],
+        headers={
+            "Content-Disposition": _content_disposition(name),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

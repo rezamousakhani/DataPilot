@@ -72,6 +72,13 @@ class DatasetStorageError(DatasetError):
     status_code = 500
 
 
+class DatasetExportTooLargeError(DatasetError):
+    """Raised when a requested export exceeds the configured size limit."""
+
+    code = "dataset_export_too_large"
+    status_code = 413
+
+
 class AnalysisError(DataPilotError):
     """Base error for expected analysis failures."""
 

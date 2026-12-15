@@ -1,0 +1,31 @@
+# Git and local tooling
+.git
+.gitignore
+.workbuddy-ai
+.vscode
+.idea
+
+# Virtual environments and caches
+.venv
+venv
+env
+__pycache__
+*.py[cod]
+.pytest_cache
+.pytest_temp
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+
+# Secrets: never send .env files into the image build context.
+.env
+.env.*
+!.env.example
+
+# Test and generated output
+tests
+reports
+outputs
+*.pdf
+*.tmp

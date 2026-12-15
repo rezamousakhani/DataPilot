@@ -17,6 +17,7 @@ from typing import Any
 
 import streamlit as st
 
+from frontend import navigation
 from frontend import prepare
 from frontend import state as state_module
 from frontend.api_client import (
@@ -24,6 +25,7 @@ from frontend.api_client import (
     PREVIEW_MAX_LIMIT,
     PREVIEW_MIN_LIMIT,
     ApiClient,
+    ColumnQuality,
     DatasetMetadata,
     DatasetSchema,
     DatasetVersion,
@@ -151,6 +153,153 @@ def _current_plan() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _display_value(value: object) -> str:
+    """Render one returned scalar readably for a summary cell."""
+
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "—"
+    return str(value)
+
+
+def _numeric_summary_rows(columns: tuple[ColumnQuality, ...]) -> list[dict[str, Any]]:
+    """One row per numeric column, from the backend's own statistics."""
+
+    rows: list[dict[str, Any]] = []
+    for column in columns:
+        statistics = column.numeric_statistics
+        if statistics is None:
+            continue
+        outliers = column.outlier_summary
+        rows.append(
+            {
+                "Column": column.name,
+                "Min": statistics.minimum,
+                "Mean": statistics.mean,
+                "Median": statistics.median,
+                "Max": statistics.maximum,
+                "Std dev": statistics.standard_deviation,
+                "Outliers": None if outliers is None else outliers.count,
+                "Lower bound": None if outliers is None else outliers.lower_bound,
+                "Upper bound": None if outliers is None else outliers.upper_bound,
+            }
+        )
+    return rows
+
+
+def _categorical_summary_rows(
+    columns: tuple[ColumnQuality, ...],
+) -> list[dict[str, Any]]:
+    """One row per categorical column with its distinct count and top values."""
+
+    rows: list[dict[str, Any]] = []
+    for column in columns:
+        statistics = column.categorical_statistics
+        if statistics is None:
+            continue
+        frequent = ", ".join(
+            f"{_display_value(item.value)} ({item.count})"
+            for item in statistics.most_frequent_values
+        )
+        rows.append(
+            {
+                "Column": column.name,
+                "Distinct values": statistics.unique_count,
+                "Most frequent values": frequent or "—",
+            }
+        )
+    return rows
+
+
+def _render_numeric_summaries(columns: tuple[ColumnQuality, ...]) -> None:
+    rows = _numeric_summary_rows(columns)
+    if not rows:
+        return
+    with st.expander(f"Numeric summaries ({len(rows)} columns)"):
+        st.caption(
+            "Descriptive statistics reported by the backend profiling pass. "
+            "Outliers are values outside the interquartile bounds the backend "
+            "computed."
+        )
+        number_format = st.column_config.NumberColumn(format="%.2f")
+        st.dataframe(
+            rows,
+            hide_index=True,
+            column_config={
+                name: number_format
+                for name in (
+                    "Min",
+                    "Mean",
+                    "Median",
+                    "Max",
+                    "Std dev",
+                    "Lower bound",
+                    "Upper bound",
+                )
+            },
+        )
+
+
+def _render_categorical_summaries(columns: tuple[ColumnQuality, ...]) -> None:
+    rows = _categorical_summary_rows(columns)
+    if not rows:
+        return
+    with st.expander(f"Categorical summaries ({len(rows)} columns)"):
+        st.caption(
+            "Distinct value counts and the most frequent values the backend "
+            "reported for non-numeric columns."
+        )
+        st.dataframe(rows, hide_index=True)
+
+
+def _render_correlation(report: QualityReport) -> None:
+    correlation = report.correlation
+    if not correlation.available or not correlation.matrix:
+        st.caption(
+            "Correlation is not available: it needs at least two numeric "
+            "columns with variance."
+        )
+        return
+    with st.expander(f"Correlation matrix ({len(correlation.columns)} columns)"):
+        if correlation.truncated:
+            st.caption(
+                f"The backend bounded the matrix to the first "
+                f"{len(correlation.columns)} numeric columns."
+            )
+        # The row label must never share a key with a dataset column: a column
+        # literally named "Column" would otherwise overwrite the label cell.
+        label_key = "Column"
+        suffix = 2
+        while label_key in correlation.columns:
+            label_key = f"Column ({suffix})"
+            suffix += 1
+        table = [
+            {
+                label_key: row_name,
+                **{
+                    column_name: correlation.matrix.get(row_name, {}).get(
+                        column_name
+                    )
+                    for column_name in correlation.columns
+                },
+            }
+            for row_name in correlation.columns
+        ]
+        number_format = st.column_config.NumberColumn(format="%.2f")
+        st.dataframe(
+            table,
+            hide_index=True,
+            column_config={
+                name: number_format for name in correlation.columns
+            },
+        )
+        st.caption(
+            "Correlation values reported by the backend. Blank cells are "
+            "pairs the backend could not compute."
+        )
+
+
 def _render_quality(dataset_id: str) -> None:
     st.subheader("Data quality")
     st.caption(
@@ -189,6 +338,10 @@ def _render_quality(dataset_id: str) -> None:
         ],
         hide_index=True,
     )
+
+    _render_numeric_summaries(report.columns)
+    _render_categorical_summaries(report.columns)
+    _render_correlation(report)
 
     for warning in report.warnings:
         st.warning(warning.message)
@@ -875,7 +1028,7 @@ def _open_version(target_id: str) -> None:
     st.rerun()
 
 
-def _render_versions(dataset_id: str) -> None:
+def _render_versions(dataset_id: str, metadata: DatasetMetadata) -> None:
     st.subheader("Version history")
     st.caption(
         "Every applied plan creates a new immutable version. Opening a version "
@@ -898,6 +1051,7 @@ def _render_versions(dataset_id: str) -> None:
         [
             {
                 "Version": "Original dataset" if version.is_source else "Derived",
+                "Dataset": version.dataset_id[:8],
                 "Created": _display_timestamp(version.created_at),
                 "Plan": (
                     f"{version.plan_hash[:12]}…" if version.plan_hash else "—"
@@ -922,6 +1076,10 @@ def _render_versions(dataset_id: str) -> None:
         )
 
     st.caption(f"Active version: {dataset_id}")
+    st.caption(
+        f"Active file: {metadata.filename} · {metadata.row_count:,} rows · "
+        f"{metadata.column_count:,} columns · {metadata.file_type.upper()}"
+    )
 
     ids = [version.dataset_id for version in versions.versions]
     labels = {
@@ -1013,4 +1171,11 @@ def render() -> None:
     _render_apply(dataset_id)
 
     st.divider()
-    _render_versions(dataset_id)
+    _render_versions(dataset_id, metadata)
+    st.divider()
+    navigation.page_link(
+        "analyst", label="Analyse the active version in the Analyst", icon="💬"
+    )
+    navigation.page_link(
+        "explorer", label="Inspect the active version in the Explorer", icon="🔍"
+    )

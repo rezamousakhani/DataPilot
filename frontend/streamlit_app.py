@@ -17,8 +17,34 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 import streamlit as st
 
+from frontend import navigation as navigation_module
 from frontend.state import initialize_state
 from frontend.views import analyst, explorer, history, home, prepare, upload
+
+
+def _build_pages() -> dict[str, object]:
+    """Create one ``st.Page`` per workspace view, keyed for cross-page links."""
+
+    return {
+        "home": st.Page(
+            home.render, title="Home", icon="🏠", url_path="home", default=True
+        ),
+        "dataset": st.Page(
+            upload.render, title="Dataset", icon="📁", url_path="dataset"
+        ),
+        "explorer": st.Page(
+            explorer.render, title="Explorer", icon="🔍", url_path="explorer"
+        ),
+        "prepare": st.Page(
+            prepare.render, title="Prepare", icon="🧹", url_path="prepare"
+        ),
+        "analyst": st.Page(
+            analyst.render, title="Analyst", icon="💬", url_path="analyst"
+        ),
+        "history": st.Page(
+            history.render, title="History", icon="🕘", url_path="history"
+        ),
+    }
 
 
 def main() -> None:
@@ -32,26 +58,16 @@ def main() -> None:
     )
     initialize_state()
 
+    pages = _build_pages()
+    navigation_module.register_pages(pages)
     navigation = st.navigation(
         [
-            st.Page(
-                home.render, title="Home", icon="🏠", url_path="home", default=True
-            ),
-            st.Page(
-                upload.render, title="Dataset", icon="📁", url_path="dataset"
-            ),
-            st.Page(
-                explorer.render, title="Explorer", icon="🔍", url_path="explorer"
-            ),
-            st.Page(
-                prepare.render, title="Prepare", icon="🧹", url_path="prepare"
-            ),
-            st.Page(
-                analyst.render, title="Analyst", icon="💬", url_path="analyst"
-            ),
-            st.Page(
-                history.render, title="History", icon="🕘", url_path="history"
-            ),
+            pages["home"],
+            pages["dataset"],
+            pages["explorer"],
+            pages["prepare"],
+            pages["analyst"],
+            pages["history"],
         ]
     )
     navigation.run()

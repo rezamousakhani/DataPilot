@@ -11,15 +11,18 @@ cached globally, because a process-wide client would be shared by every user.
 
 from __future__ import annotations
 
+import math
 import os
+import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
 from frontend.errors import ErrorKind, FrontendError, safe_error_code
+from frontend.export import sanitize_filename
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 BASE_URL_ENV = "DATAPILOT_API_BASE_URL"
@@ -538,23 +541,93 @@ class ColumnQuality:
 
 @dataclass(frozen=True, slots=True)
 class CorrelationSummary:
-    """Whether a correlation matrix exists, and whether it was truncated.
+    """A bounded correlation matrix over the numeric columns.
 
-    The matrix itself is not projected: the preparation UI never renders it, and
-    parsing hundreds of cells would add failure modes the screens do not use.
+    The backend caps the matrix to a fixed number of numeric columns; the
+    frontend renders exactly the cells it receives and never recomputes one.
     """
 
     available: bool
     columns: tuple[str, ...]
     truncated: bool
+    matrix: dict[str, dict[str, float | None]] = field(default_factory=dict)
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "CorrelationSummary":
+        available = _required_bool(payload, "available")
+        columns = _text_tuple(payload.get("columns"), "columns")
+        truncated = _required_bool(payload, "truncated")
+        matrix = _correlation_matrix(payload.get("matrix"), columns, available)
         return cls(
-            available=_required_bool(payload, "available"),
-            columns=_text_tuple(payload.get("columns"), "columns"),
-            truncated=_required_bool(payload, "truncated"),
+            available=available,
+            columns=columns,
+            truncated=truncated,
+            matrix=matrix,
         )
+
+
+def _correlation_matrix(
+    value: object,
+    columns: tuple[str, ...],
+    available: bool,
+) -> dict[str, dict[str, float | None]]:
+    """Validate the correlation cells against the columns the payload declares."""
+
+    if not isinstance(value, dict):
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE, detail="correlation matrix is not an object"
+        )
+    parsed: dict[str, dict[str, float | None]] = {}
+    for row_name, row in value.items():
+        if not isinstance(row_name, str) or not isinstance(row, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="correlation row is malformed"
+            )
+        cells: dict[str, float | None] = {}
+        for column_name, cell in row.items():
+            if not isinstance(column_name, str):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE,
+                    detail="correlation column name is invalid",
+                )
+            if cell is None:
+                cells[column_name] = None
+                continue
+            if isinstance(cell, bool) or not isinstance(cell, (int, float)):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE,
+                    detail="correlation value is not a number",
+                )
+            number = float(cell)
+            if not math.isfinite(number):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE,
+                    detail="correlation value is not finite",
+                )
+            cells[column_name] = number
+        parsed[row_name] = cells
+
+    if not available:
+        if parsed:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="unavailable correlation carries a matrix",
+            )
+        return parsed
+
+    expected = set(columns)
+    if set(parsed) != expected:
+        raise FrontendError(
+            ErrorKind.INVALID_RESPONSE,
+            detail="correlation rows do not match the declared columns",
+        )
+    for cells in parsed.values():
+        if set(cells) != expected:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="correlation columns do not match the declared columns",
+            )
+    return parsed
 
 
 @dataclass(frozen=True, slots=True)
@@ -1211,6 +1284,129 @@ def _text_list(payload: dict[str, Any], key: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+@dataclass(frozen=True, slots=True)
+class AnalysisExecution:
+    """How the deterministic engine produced one result.
+
+    ``sql`` is compiler-generated and contains only placeholders, never bound
+    filter values. ``parameter_count`` keeps the shape without disclosing one.
+    """
+
+    engine: str
+    duration_ms: float
+    sql: str
+    parameter_count: int
+    row_limit: int
+    truncated: bool
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "AnalysisExecution":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="execution payload is not an object"
+            )
+        duration_ms = _required_number(payload, "duration_ms")
+        if not math.isfinite(duration_ms) or duration_ms < 0:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="execution duration is invalid"
+            )
+        row_limit = _required_count(payload, "row_limit")
+        if row_limit < 1:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="execution row limit is invalid"
+            )
+        return cls(
+            engine=_required_text(payload, "engine"),
+            duration_ms=duration_ms,
+            sql=_required_text(payload, "sql"),
+            parameter_count=_required_count(payload, "parameter_count"),
+            row_limit=row_limit,
+            truncated=_required_bool(payload, "truncated"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DeterministicAnalysis:
+    """One ``POST /datasets/{id}/analysis`` response.
+
+    ``analysis`` is the same projection an AI answer carries, so the same
+    table, chart, and scope rendering present it. ``execution`` keeps the
+    generated statement so the plan and computation can be inspected. No
+    explanation text is attached: a deterministic run has no model-written
+    explanation and the UI must not imply one.
+    """
+
+    dataset_id: str
+    analysis: AskAnalysis
+    execution: AnalysisExecution
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "DeterministicAnalysis":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="analysis payload is not an object"
+            )
+        execution = AnalysisExecution.from_payload(payload.get("execution"))
+        # The analysis endpoint carries truncation and the row limit inside
+        # ``execution``; the shared projection reads them at the top level.
+        normalized = dict(payload)
+        normalized["truncated"] = execution.truncated
+        normalized["row_limit"] = execution.row_limit
+        analysis = AskAnalysis.from_payload(normalized)
+        return cls(
+            dataset_id=_required_text(payload, "dataset_id"),
+            analysis=analysis,
+            execution=execution,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetDownload:
+    """One downloaded dataset snapshot, as returned by the export endpoint."""
+
+    dataset_id: str
+    file_format: str
+    filename: str
+    media_type: str
+    data: bytes
+
+
+_EXPORT_FORMATS = frozenset({"csv", "xlsx"})
+_EXPORT_MEDIA_TYPES = {
+    "csv": "text/csv",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+#: Hard ceiling on a downloaded snapshot kept in memory. The backend bounds the
+#: file itself; this protects the browser process from an oversized response.
+MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+
+_CONTENT_DISPOSITION_STAR = re.compile(
+    r"filename\*\s*=\s*UTF-8''([^;]+)", flags=re.IGNORECASE
+)
+_CONTENT_DISPOSITION_PLAIN = re.compile(
+    r'filename\s*=\s*"([^"]+)"', flags=re.IGNORECASE
+)
+
+
+def _download_filename(header: object, file_format: str) -> str:
+    """Read the server's suggested name, reduced to a safe path segment."""
+
+    fallback = f"dataset.{file_format}"
+    if not isinstance(header, str):
+        return fallback
+    match = _CONTENT_DISPOSITION_STAR.search(header)
+    if match is not None:
+        raw = unquote(match.group(1))
+    else:
+        plain = _CONTENT_DISPOSITION_PLAIN.search(header)
+        raw = plain.group(1) if plain is not None else ""
+    safe = sanitize_filename(raw, fallback=fallback)
+    suffix = f".{file_format}"
+    if not safe.lower().endswith(suffix):
+        safe = sanitize_filename(f"{safe}{suffix}", fallback=fallback)
+    return safe
+
+
 def _content_type_for(filename: str) -> str:
     """Pick the multipart content type from the filename suffix."""
 
@@ -1399,6 +1595,82 @@ class ApiClient:
             json={"question": question},
         )
         return AskAnswer.from_payload(payload)
+
+    def run_analysis(
+        self,
+        dataset_id: str,
+        plan: Mapping[str, Any],
+    ) -> DeterministicAnalysis:
+        """Execute one explicit analysis plan on the deterministic engine.
+
+        This is the same endpoint the AI pipeline executes against, reached
+        without a model. The plan is validated and executed by the backend; the
+        client only forwards the payload and validates the response identity.
+        """
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        if not isinstance(plan, Mapping) or not plan:
+            raise ValueError("plan must be a non-empty mapping")
+
+        payload = self._request_json(
+            "POST",
+            f"/datasets/{quote(dataset_id, safe='')}/analysis",
+            json=dict(plan),
+        )
+        result = DeterministicAnalysis.from_payload(payload)
+        if result.dataset_id != dataset_id:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="analysis dataset id does not match the request",
+            )
+        return result
+
+    def download_dataset(
+        self,
+        dataset_id: str,
+        file_format: str = "csv",
+    ) -> DatasetDownload:
+        """Download the stored dataset snapshot as CSV or XLSX.
+
+        The backend decides the filename and media type; the client reduces the
+        suggested name to a safe path segment and refuses an empty or oversized
+        response rather than handing it to the browser.
+        """
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        if file_format not in _EXPORT_FORMATS:
+            raise ValueError("file_format must be 'csv' or 'xlsx'")
+
+        response = self._send(
+            "GET",
+            f"/datasets/{quote(dataset_id, safe='')}/export",
+            params={"format": file_format},
+        )
+        self._require_success(response)
+        data = response.content
+        if not data:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="export response is empty"
+            )
+        if len(data) > MAX_DOWNLOAD_BYTES:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="export response is too large"
+            )
+        media_type = (
+            (response.headers.get("content-type") or "").split(";", 1)[0].strip()
+            or _EXPORT_MEDIA_TYPES[file_format]
+        )
+        return DatasetDownload(
+            dataset_id=dataset_id,
+            file_format=file_format,
+            filename=_download_filename(
+                response.headers.get("content-disposition"), file_format
+            ),
+            media_type=media_type,
+            data=data,
+        )
 
     def get_preview(
         self,

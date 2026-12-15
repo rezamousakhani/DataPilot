@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import math
@@ -33,6 +34,7 @@ from pydantic import (
 from datapilot.core.errors import (
     DataPilotError,
     DatasetCapacityError,
+    DatasetExportTooLargeError,
     DatasetNotFoundError,
     DatasetStorageError,
     InvalidDatasetError,
@@ -66,6 +68,15 @@ _MANAGED_FILENAMES = frozenset(
     }
 )
 
+#: Conservative, coarse output-size/cell-count gate for XLSX exports. The
+#: smallest numeric cell element is about ``<c r="A1"><v>0</v></c>`` (22 bytes);
+#: 24 leaves a small allowance. This is deliberately an estimate, not a
+#: prediction of the compressed file size (ZIP can compress repetitive cells
+#: further) and not a reliable bound on XLSX serialization memory: OpenPyXL
+#: Cell objects cost far more than their XML representation. It is used only to
+#: refuse work whose cell count alone makes the configured byte budget
+#: implausible; the final serialized-byte check below remains authoritative.
+_XLSX_BYTES_PER_CELL_ESTIMATE = 24
 #: Cell tags used by the typed format. A cell that is a mapping is only ever a
 #: tag object; nothing else is decoded from it.
 _DATETIME_TAG = "$datetime"
@@ -504,6 +515,79 @@ class DatasetSessionStore:
             session_dir, _ = self._get_live_session(dataset_id)
             if not self._remove_session_dir(session_dir):
                 raise DatasetStorageError("The dataset session could not be deleted.")
+
+    def export_dataset(
+        self,
+        dataset_id: str,
+        file_format: str | None = None,
+    ) -> tuple[bytes, DatasetMetadata, str]:
+        """Return the dataset snapshot in ``file_format`` (``csv`` or ``xlsx``).
+
+        When the canonical stored file is already in the requested format its
+        bytes are returned unchanged. Otherwise the session is validated and a
+        caller-owned frame is loaded under the store lock; all serialization
+        happens after that lock is released, so an XLSX workbook cannot block
+        other dataset operations. The frame is a fresh read from the stored
+        snapshot, so expiry or deletion during serialization cannot change or
+        invalidate it — the same in-flight snapshot rule the analysis path uses.
+        Expiry, not-found, and integrity checks are the same ones every other
+        read applies. An omitted format defaults to the stored format when it is
+        CSV or XLSX, else CSV. XLSX serialization uses OpenPyXL write-only mode
+        to reduce memory use; Pandas may still buffer rows/cells, so this is not
+        a strictly constant-memory operation.
+        """
+
+        if file_format is not None and file_format not in ("csv", "xlsx"):
+            raise ValueError("file_format must be 'csv' or 'xlsx'")
+        with self._lock:
+            session_dir, metadata = self._get_live_session(dataset_id)
+            dataset_path = self._dataset_path(session_dir, metadata)
+            chosen = file_format or (
+                metadata.file_type if metadata.file_type in ("csv", "xlsx") else "csv"
+            )
+            if metadata.file_type == chosen:
+                if (
+                    dataset_path.stat().st_size
+                    > self._settings.max_upload_size_bytes
+                ):
+                    raise DatasetStorageError("Stored dataset size is invalid.")
+                return dataset_path.read_bytes(), metadata, chosen
+
+            # ``load_dataset`` returns a new frame read from the stored file and
+            # validates it against this metadata. Neither object is shared with
+            # another caller, so both remain a safe snapshot after unlock.
+            frame = self.load_dataset(dataset_id)
+
+        # No store lock is held from here on: workbook allocation and CSV
+        # serialization must not block uploads, previews, analyses, or cleanup.
+        if chosen == "csv":
+            data = frame.to_csv(index=False).encode("utf-8")
+        else:
+            cell_count = metadata.row_count * metadata.column_count
+            max_export_cells = (
+                self._settings.max_upload_size_bytes
+                // _XLSX_BYTES_PER_CELL_ESTIMATE
+            )
+            if cell_count > max_export_cells:
+                raise DatasetExportTooLargeError(
+                    "The exported dataset exceeds the configured size limit."
+                )
+            buffer = io.BytesIO()
+            try:
+                frame.to_excel(
+                    buffer,
+                    index=False,
+                    engine="openpyxl",
+                    engine_kwargs={"write_only": True},
+                )
+                data = buffer.getvalue()
+            finally:
+                buffer.close()
+        if len(data) > self._settings.max_upload_size_bytes:
+            raise DatasetExportTooLargeError(
+                "The exported dataset exceeds the configured size limit."
+            )
+        return data, metadata, chosen
 
     def persist_prepared_dataset(
         self,

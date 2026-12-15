@@ -16,13 +16,14 @@ from __future__ import annotations
 import streamlit as st
 
 from frontend import history as history_module
+from frontend import navigation
 from frontend import state as state_module
 from frontend.api_client import DatasetSchema
 from frontend.results import render_result
 
 _EMPTY_MESSAGE = (
-    "No analyses have been recorded yet. Ask a question on the Analyst page and "
-    "its result will appear here."
+    "No analyses have been recorded yet. Only AI Analyst (/ask) results are "
+    "saved here; deterministic demo runs are not."
 )
 
 
@@ -32,6 +33,7 @@ def _render_empty(raw: object) -> None:
         st.warning(
             "Some recorded analyses could not be read and were ignored."
         )
+    navigation.page_link("analyst", label="Open the Analyst", icon="💬")
 
 
 def _schema_for(entry: history_module.HistoryEntry) -> DatasetSchema | None:
@@ -64,7 +66,12 @@ def _render_detail(entry: history_module.HistoryEntry) -> None:
         "Revisiting it does not run the analysis again."
     )
     _render_dataset_status(entry)
-    render_result(entry.answer, question=entry.question, schema=_schema_for(entry))
+    render_result(
+        entry.answer,
+        question=entry.question,
+        schema=_schema_for(entry),
+        dataset_filename=entry.dataset_filename,
+    )
 
 
 def _render_clear_control(entry_count: int) -> None:

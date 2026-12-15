@@ -63,6 +63,9 @@ _CODE_MESSAGES: Final[dict[str, str]] = {
     "dataset_storage_error": (
         "The server could not store the dataset. Try again."
     ),
+    "dataset_export_too_large": (
+        "This dataset is too large to export in that format."
+    ),
     "request_too_large": "The request was larger than the server allows.",
     "invalid_session_id": (
         "That dataset reference is not valid. Upload the file again."

@@ -1,4 +1,4 @@
-"""Home view: product identity and backend connectivity.
+"""Home view: product identity, guided start, and backend connectivity.
 
 The page must render even when the backend is down, so every failure is turned
 into a status value rather than an exception. Nothing here reads a dataset or
@@ -12,6 +12,8 @@ from dataclasses import dataclass
 import streamlit as st
 
 from frontend import history as history_module
+from frontend import navigation
+from frontend import samples as samples_module
 from frontend import state as state_module
 from frontend.api_client import ApiClient, DatasetMetadata
 from frontend.errors import ErrorKind, FrontendError, describe_error
@@ -73,6 +75,33 @@ def current_status() -> BackendStatus:
         )
 
 
+def _render_how_it_works() -> None:
+    """Three short steps so a first-time visitor knows where to begin."""
+
+    st.subheader("How it works")
+    load, inspect, ask = st.columns(3)
+    load.markdown(
+        "**1. Load data**\n\nPick one of the sample datasets or upload your "
+        "own CSV or Excel file."
+    )
+    inspect.markdown(
+        "**2. Inspect and prepare**\n\nExplore columns, review data quality, "
+        "and preview cleaning steps before storing a new version."
+    )
+    ask.markdown(
+        "**3. Analyse**\n\nRun guided deterministic questions without an AI "
+        "key, or ask your own question in plain language when AI is enabled."
+    )
+
+
+def _render_start_links() -> None:
+    navigation.page_link(
+        "dataset",
+        label="Open the Dataset page to load a sample or upload a file",
+        icon="📁",
+    )
+
+
 def _render_workspace() -> None:
     """Summarise what this session already has, without duplicating a page."""
 
@@ -89,11 +118,22 @@ def _render_workspace() -> None:
             "Prepare page to clean and version it, or the Analyst page to ask a "
             "question about it."
         )
+        navigation.page_link("explorer", label="Inspect the data", icon="🔍")
+        navigation.page_link(
+            "prepare", label="Review quality and prepare", icon="🧹"
+        )
+        navigation.page_link("analyst", label="Open the Analyst", icon="💬")
     else:
         st.info(
-            "No dataset is loaded yet. Start on the Dataset page to upload a "
-            "CSV or Excel file."
+            "No dataset is loaded yet. Start on the Dataset page to load a "
+            "sample dataset or upload a CSV or Excel file."
         )
+        titles = ", ".join(sample.title for sample in samples_module.SAMPLE_DATASETS)
+        st.caption(
+            f"Ready-to-use synthetic samples: {titles}. They load through the "
+            "same upload API as your own file."
+        )
+        _render_start_links()
 
     entries = history_module.valid_entries(
         st.session_state.get(state_module.ANALYSIS_HISTORY)
@@ -101,6 +141,7 @@ def _render_workspace() -> None:
     if entries:
         noun = "analysis" if len(entries) == 1 else "analyses"
         st.caption(f"{len(entries)} recorded {noun} this session — see History.")
+        navigation.page_link("history", label="View recorded analyses", icon="🕘")
 
 
 def render() -> None:
@@ -109,11 +150,18 @@ def render() -> None:
     st.title("DataPilot")
     st.caption("Turn business data into clear decisions.")
     st.write(
-        "Upload a CSV or Excel dataset, ask a question in plain language, and "
-        "receive a validated plan, a deterministic result, and an explanation "
-        "built only from that result."
+        "Upload a CSV or Excel dataset, review its quality, prepare a cleaned "
+        "version, and ask questions in plain language. Every number is "
+        "computed by a deterministic backend engine, and AI explanations are "
+        "validated against the computed result."
     )
+    _render_how_it_works()
 
+    st.divider()
+    st.subheader("Workspace")
+    _render_workspace()
+
+    st.divider()
     st.subheader("Backend status")
     status = current_status()
 
@@ -129,7 +177,3 @@ def render() -> None:
 
     if status.base_url:
         st.caption(f"Backend URL: {status.base_url}")
-
-    st.divider()
-    st.subheader("Workspace")
-    _render_workspace()

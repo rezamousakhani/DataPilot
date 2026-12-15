@@ -1,0 +1,59 @@
+# Two processes, one image. The architecture is explicitly a FastAPI backend
+# and a separate Streamlit frontend that talks to it over HTTP, so each runs in
+# its own container instead of being supervised inside a single one.
+#
+# Run:  docker compose up --build
+# Stop: docker compose down
+#
+# Optional AI: export DATAPILOT_AI_ENABLED=true and OPENAI_API_KEY before
+# `docker compose up` (or place them in an untracked .env). With the defaults
+# below the deterministic demo path works without any provider credentials.
+
+services:
+  api:
+    build: .
+    command:
+      - python
+      - -m
+      - uvicorn
+      - datapilot.api.app:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    ports:
+      - "8000:8000"
+    environment:
+      DATAPILOT_API_HOST: 0.0.0.0
+      DATAPILOT_API_PORT: "8000"
+      DATAPILOT_AI_ENABLED: ${DATAPILOT_AI_ENABLED:-false}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  web:
+    build: .
+    command:
+      - python
+      - -m
+      - streamlit
+      - run
+      - frontend/streamlit_app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+    ports:
+      - "8501:8501"
+    environment:
+      DATAPILOT_API_BASE_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy

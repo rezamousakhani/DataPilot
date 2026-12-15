@@ -12,6 +12,7 @@ question being sent again.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import streamlit as st
@@ -22,8 +23,10 @@ from frontend.api_client import (
     AskAnswer,
     AskPlanSummary,
     DatasetSchema,
+    DeterministicAnalysis,
 )
 from frontend.charts import ChartKind, plan_chart, result_columns
+from frontend.export import analysis_csv_bytes, result_csv_filename
 
 #: Why an answer is not a model-written explanation. The distinction matters:
 #: a fallback is still verified, but no model claim contributed to it.
@@ -188,11 +191,56 @@ def _render_evidence(analysis: AskAnalysis) -> None:
                 st.write(f"- {item}")
 
 
+def _render_download(
+    analysis: AskAnalysis,
+    dataset_filename: str | None,
+) -> None:
+    """Offer the verified rows as CSV without calling the backend again."""
+
+    if not analysis.rows:
+        return
+    data = analysis_csv_bytes(analysis)
+    if not data:
+        return
+    st.download_button(
+        "Download result as CSV",
+        data=data,
+        file_name=result_csv_filename(dataset_filename),
+        mime="text/csv",
+        help="The rows shown above, exactly as the backend returned them.",
+    )
+
+
+def _render_result_body(
+    analysis: AskAnalysis,
+    *,
+    schema: DatasetSchema | None,
+    dataset_filename: str | None,
+) -> None:
+    """The shared result surface: metrics, rows, chart, download, scope."""
+
+    metrics = st.columns(3)
+    metrics[0].metric("Matched rows", f"{analysis.matched_row_count:,}")
+    metrics[1].metric("Result rows", f"{analysis.result_row_count:,}")
+    metrics[2].metric("Operation", analysis.operation)
+
+    st.subheader("Verified result")
+    if analysis.rows:
+        _render_table(analysis)
+        _render_chart(analysis, schema)
+        if analysis.truncated:
+            st.caption(f"Showing the first {analysis.row_limit:,} result rows.")
+        _render_download(analysis, dataset_filename)
+    else:
+        st.info("The analysis produced no rows.")
+
+
 def render_result(
     answer: AskAnswer,
     *,
     question: str | None = None,
     schema: DatasetSchema | None = None,
+    dataset_filename: str | None = None,
 ) -> None:
     """Render one answered or refused envelope."""
 
@@ -224,22 +272,67 @@ def render_result(
         )
     )
 
-    metrics = st.columns(3)
-    metrics[0].metric("Matched rows", f"{analysis.matched_row_count:,}")
-    metrics[1].metric("Result rows", f"{analysis.result_row_count:,}")
-    metrics[2].metric("Operation", analysis.operation)
-
-    st.subheader("Verified result")
-    if analysis.rows:
-        _render_table(analysis)
-        _render_chart(analysis, schema)
-        if analysis.truncated:
-            st.caption(f"Showing the first {analysis.row_limit:,} result rows.")
-    else:
-        st.info("The analysis produced no rows.")
-
+    _render_result_body(
+        analysis, schema=schema, dataset_filename=dataset_filename
+    )
     _render_scope(analysis, answer.plan)
     _render_evidence(analysis)
 
 
-__all__ = ["REASON_MESSAGES", "render_result"]
+def render_deterministic_result(
+    result: DeterministicAnalysis,
+    *,
+    question: str | None = None,
+    plan: Mapping[str, Any] | None = None,
+    schema: DatasetSchema | None = None,
+    dataset_filename: str | None = None,
+) -> None:
+    """Render one deterministic demo run, clearly labelled as not AI-written.
+
+    The result comes from ``POST /datasets/{id}/analysis``: a fixed, validated
+    plan executed by the backend engine. No explanation text is invented; the
+    plan and generated SQL are shown so the computation can be inspected.
+    """
+
+    analysis = result.analysis
+    if question:
+        st.caption(f"Question: {question}")
+
+    st.subheader("Deterministic demo result")
+    st.info(
+        "Deterministic Demo — computed by the backend analysis engine from a "
+        "fixed, validated plan. No language model was used and no AI "
+        "explanation is attached."
+    )
+
+    _render_result_body(
+        analysis, schema=schema, dataset_filename=dataset_filename
+    )
+    _render_scope(analysis, None)
+    _render_evidence(analysis)
+
+    with st.expander("Plan and computation"):
+        st.caption(
+            "The exact plan sent to POST /datasets/{id}/analysis. The backend "
+            "validates it against the dataset before executing it."
+        )
+        if plan is not None:
+            st.json(dict(plan))
+        st.caption(
+            "Generated SQL. Filter values are bound as parameters and never "
+            "appear in the statement."
+        )
+        st.code(result.execution.sql, language="sql")
+        st.caption(
+            f"Engine: {result.execution.engine} · "
+            f"Parameters: {result.execution.parameter_count} · "
+            f"Duration: {result.execution.duration_ms:.1f} ms · "
+            f"Row limit: {result.execution.row_limit}"
+        )
+
+
+__all__ = [
+    "REASON_MESSAGES",
+    "render_deterministic_result",
+    "render_result",
+]

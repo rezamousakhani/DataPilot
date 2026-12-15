@@ -66,6 +66,19 @@ PREPARE_VERSION_CHOICE = f"{STATE_PREFIX}prepare_version_choice"
 #: How many rows the preparation preview asks for. A widget key, so it stays
 #: out of ``ACTIVE_DATASET_KEYS`` for the same reason as ``EXPLORER_LIMIT``.
 PREPARE_LIMIT = f"{STATE_PREFIX}prepare_limit"
+#: The sample dataset the active dataset came from, tagged with its dataset id.
+#: A derived version gets a new id, so it is no longer treated as the sample.
+ACTIVE_SAMPLE = f"{STATE_PREFIX}active_sample"
+#: One-shot question text chosen from the example list. Consumed at the start
+#: of the next Analyst render to prefill the form, then cleared.
+ASK_DRAFT = f"{STATE_PREFIX}ask_draft"
+#: The last deterministic demo run, tagged with the dataset it belongs to.
+DEMO_RESULT = f"{STATE_PREFIX}demo_result"
+#: The last prepared dataset download, tagged with its dataset and format.
+DATASET_EXPORT = f"{STATE_PREFIX}dataset_export"
+#: Which snapshot format the Dataset page offers. A widget key, so it stays
+#: out of ``ACTIVE_DATASET_KEYS`` like the other widget keys above.
+EXPORT_FORMAT = f"{STATE_PREFIX}export_format"
 
 #: Every key this module owns, with the value a new session starts from.
 DEFAULTS: dict[str, Any] = {
@@ -93,6 +106,11 @@ DEFAULTS: dict[str, Any] = {
     PREPARE_VERSION_CHOICE: None,
     # Mirrors ``api_client.PREVIEW_DEFAULT_LIMIT``; a test keeps them equal.
     PREPARE_LIMIT: 20,
+    ACTIVE_SAMPLE: None,
+    ASK_DRAFT: None,
+    DEMO_RESULT: None,
+    DATASET_EXPORT: None,
+    EXPORT_FORMAT: "csv",
 }
 
 #: The subset that describes the active dataset. Resetting these keeps the
@@ -116,6 +134,10 @@ ACTIVE_DATASET_KEYS: tuple[str, ...] = (
     PREPARE_RESULT,
     PREPARE_ERROR,
     PREPARE_VERSIONS,
+    ACTIVE_SAMPLE,
+    ASK_DRAFT,
+    DEMO_RESULT,
+    DATASET_EXPORT,
 )
 
 
@@ -178,6 +200,36 @@ def set_active_dataset(
     target[DATASET_ID] = dataset_id
     target[DATASET_METADATA] = metadata
     target[CONFIRM_DELETE] = False
+
+
+def set_active_sample(
+    sample_id: str,
+    dataset_id: str,
+    state: MutableMapping[str, Any] | None = None,
+) -> None:
+    """Tag the active dataset as a copy of one curated sample.
+
+    The tag is keyed by dataset id so it can never describe another dataset:
+    a derived version has its own id and therefore loses the tag.
+    """
+
+    _target(state)[ACTIVE_SAMPLE] = {
+        "dataset_id": dataset_id,
+        "sample_id": sample_id,
+    }
+
+
+def active_sample_id(
+    dataset_id: str,
+    state: MutableMapping[str, Any] | None = None,
+) -> str | None:
+    """Return the sample id for ``dataset_id``, or ``None`` when it is not one."""
+
+    record = _target(state).get(ACTIVE_SAMPLE)
+    if not isinstance(record, dict) or record.get("dataset_id") != dataset_id:
+        return None
+    sample_id = record.get("sample_id")
+    return sample_id if isinstance(sample_id, str) else None
 
 
 def cached_schema(

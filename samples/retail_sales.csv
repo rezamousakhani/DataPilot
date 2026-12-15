@@ -1,0 +1,183 @@
+order_id,order_date,region,category,channel,units,unit_price,discount_pct,sales_amount,customer_segment,returned
+ORD-10001,2024-04-13,South,Home,Online,3,60.95,5,173.71,Small Business,False
+ORD-10002,2024-12-15,West,Apparel,Online,7,14.53,15,86.45,Small Business,False
+ORD-10003,2024-04-05,North,Electronics,Online,5,127.66,5,606.38,Small Business,False
+ORD-10004,2024-03-27,North,Home,Online,8,123.21,15,837.83,Small Business,False
+ORD-10005,2024-06-10,North,Grocery,Partner,2,28.22,,56.44,Enterprise,False
+ORD-10006,2024-04-30,East,Grocery,Store,1,5.17,0,5.17,Consumer,False
+ORD-10007,2024-03-21,West,Apparel,Partner,1,48.49,10,43.64,Consumer,False
+ORD-10008,2024-07-03,South,Electronics,Online,5,388.77,15,1652.27,Small Business,False
+ORD-10009,2024-10-01,East,Electronics,Partner,8,358.51,15,2437.87,Consumer,False
+ORD-10010,2024-12-14,West,Grocery,Online,7,27.14,0,189.98,Consumer,False
+ORD-10011,2024-08-19,West,Grocery,Online,2,30.01,25,45.02,Small Business,False
+ORD-10012,2024-03-08,South,Electronics,Online,1,97.99,25,73.49,Small Business,False
+ORD-10013,2024-12-03,South,Grocery,Online,3,15.19,0,45.57,Enterprise,False
+ORD-10014,2024-04-19,North,Apparel,Online,2,55.57,20,88.91,Consumer,False
+ORD-10015,2024-05-30,South,Grocery,Partner,8,30.97,25,185.82,Consumer,False
+ORD-10016,2024-07-21,North,Apparel,Store,4,28.09,15,95.51,Consumer,False
+ORD-10017,2024-01-10,East,Home,Store,3,31.4,15,80.07,Small Business,True
+ORD-10018,2024-06-07,North,Electronics,Online,8,203.85,10,1467.72,Consumer,False
+ORD-10019,2024-09-27,West,Apparel,Online,2,86.69,20,138.7,Small Business,False
+ORD-10020,2024-11-11,East,Grocery,Online,8,33.53,15,228.0,Enterprise,False
+ORD-10021,2024-02-10,South,Grocery,Online,8,30.57,15,207.88,Consumer,False
+ORD-10022,2024-08-02,North,Grocery,Store,1,11.38,25,8.54,Small Business,False
+ORD-10023,2024-12-25,East,Home,Online,6,68.09,0,408.54,Small Business,False
+ORD-10024,2024-12-12,North,Apparel,Online,2,77.87,20,124.59,Consumer,True
+ORD-10025,2024-05-19,West,Grocery,Online,4,6.39,5,24.28,Consumer,False
+ORD-10026,2024-02-17,West,Home,Store,6,147.7,20,708.96,Enterprise,False
+ORD-10027,2024-01-13,South,Apparel,Store,5,87.87,25,329.51,Consumer,False
+ORD-10028,2024-09-28,South,Apparel,Online,4,44.64,5,169.63,Small Business,False
+ORD-10029,2024-12-10,West,Electronics,Store,5,301.02,25,1128.82,Small Business,False
+ORD-10030,2024-05-13,West,Electronics,Online,1,220.64,10,198.58,Small Business,False
+ORD-10031,2024-01-04,North,Grocery,Store,5,29.83,10,134.23,Enterprise,False
+ORD-10032,2024-03-27,West,Grocery,Store,3,20.73,5,59.08,Enterprise,False
+ORD-10033,2024-07-24,West,Apparel,Online,5,27.81,10,125.14,Enterprise,False
+ORD-10034,2024-08-02,North,Grocery,Online,5,26.32,15,111.86,Consumer,False
+ORD-10035,2024-03-27,West,Apparel,Store,5,86.21,10,387.94,Consumer,False
+ORD-10036,2024-11-14,North,Electronics,Store,5,77.79,0,388.95,Consumer,False
+ORD-10037,2024-10-02,South,Electronics,Online,2,97.32,10,175.18,Enterprise,False
+ORD-10038,2024-03-11,East,Apparel,Online,42,70.57,0,2963.94,Small Business,False
+ORD-10039,2024-04-13,North,Home,Partner,2,134.39,15,228.46,Small Business,False
+ORD-10040,2024-12-08,West,Grocery,Store,3,17.71,20,42.5,Enterprise,True
+ORD-10041,2024-11-09,South,Electronics,Store,2,258.99,20,414.38,Consumer,False
+ORD-10042,2024-11-14,South,Grocery,Partner,7,28.34,15,168.62,Consumer,False
+ORD-10043,2024-08-20,North,Grocery,Partner,5,12.26,0,61.3,Small Business,False
+ORD-10044,2024-01-20,West,Home,Online,2,21.6,25,32.4,Enterprise,False
+ORD-10045,2024-01-09,North,Electronics,Online,1,104.3,20,83.44,Small Business,False
+ORD-10046,2024-10-17,North,Apparel,Online,8,48.55,10,349.56,,False
+ORD-10047,2024-02-15,North,Grocery,Online,1,16.31,0,16.31,Consumer,False
+ORD-10048,2024-06-22,North,Home,Store,3,39.78,25,89.5,Consumer,True
+ORD-10049,2024-06-02,East,Grocery,Store,7,36.14,20,202.38,Enterprise,False
+ORD-10050,2024-10-18,South,Electronics,Online,7,346.19,20,1938.66,Small Business,False
+ORD-10051,2024-07-03,North,Electronics,Partner,5,102.45,5,486.64,Small Business,False
+ORD-10052,2024-06-21,East,Home,Partner,7,79.34,5,527.61,Small Business,False
+ORD-10053,2024-10-23,North,Grocery,Online,2,28.13,20,45.01,Consumer,False
+ORD-10054,2024-11-11,South,Grocery,Online,8,25.03,0,200.24,Small Business,False
+ORD-10055,2024-10-07,North,Home,Partner,8,126.36,0,1010.88,Small Business,False
+ORD-10056,2024-08-14,East,Grocery,Store,7,25.07,25,131.62,,False
+ORD-10057,2024-03-06,West,Electronics,Store,6,196.13,15,1000.26,Consumer,False
+ORD-10058,2024-04-15,South,Apparel,Store,7,16.62,5,110.52,Small Business,False
+ORD-10059,2024-02-27,East,Apparel,Store,4,60.86,5,231.27,Consumer,False
+ORD-10060,2024-07-03,North,Home,Online,4,115.7,20,370.24,Small Business,False
+ORD-10061,2024-07-10,East,Home,Online,5,120.22,20,480.88,Consumer,True
+ORD-10062,2024-04-13,North,Apparel,Online,2,89.13,15,151.52,Enterprise,False
+ORD-10063,2024-02-14,South,Electronics,Store,8,385.33,10,2774.38,Consumer,False
+ORD-10064,2024-08-31,North,Home,Online,5,88.71,,443.55,Consumer,False
+ORD-10065,2024-10-24,North,Electronics,Store,1,297.43,15,252.82,Consumer,False
+ORD-10066,2024-05-03,West,Home,Store,5,145.81,25,546.79,Consumer,False
+ORD-10067,2024-01-24,West,Electronics,Store,6,81.62,15,416.26,Consumer,False
+ORD-10068,2024-03-19,West,Home,Partner,7,126.15,10,794.75,Consumer,False
+ORD-10069,2024-07-24,South,Apparel,Online,4,89.16,0,356.64,Small Business,True
+ORD-10070,2024-08-23,East,Home,Online,5,55.41,5,263.2,Consumer,False
+ORD-10071,2024-01-07,North,Grocery,Store,8,30.19,0,241.52,Small Business,False
+ORD-10072,2024-03-17,South,Grocery,Store,4,19.23,15,65.38,Consumer,False
+ORD-10073,2024-04-16,West,Apparel,Store,1,44.61,25,33.46,Consumer,False
+ORD-10074,2024-12-27,West,Grocery,Store,5,5.93,5,28.17,Small Business,False
+ORD-10075,2024-03-24,South,Home,Store,5,52.71,10,237.2,Consumer,False
+ORD-10076,2024-01-18,South,Electronics,Online,2,229.63,,459.26,,False
+ORD-10077,2024-03-09,South,Electronics,Partner,8,210.14,5,1597.06,Enterprise,False
+ORD-10078,2024-04-27,North,Electronics,Store,3,296.23,10,799.82,Consumer,False
+ORD-10079,2024-04-15,East,Home,Store,4,156.55,15,532.27,Enterprise,False
+ORD-10080,2024-01-14,South,Grocery,Store,6,36.33,15,185.28,Consumer,False
+ORD-10081,2024-09-16,North,Electronics,Online,7,107.91,15,642.06,Enterprise,False
+ORD-10082,2024-07-04,North,Grocery,Online,5,8.12,20,32.48,Enterprise,False
+ORD-10083,2024-12-22,West,Electronics,Partner,2,300.91,,601.82,Consumer,False
+ORD-10084,2024-07-26,East,Grocery,Online,5,28.26,25,105.98,Enterprise,False
+ORD-10085,2024-05-13,West,Home,Online,4,139.12,10,500.83,Small Business,False
+ORD-10086,2024-05-06,West,Home,Partner,2,151.53,25,227.3,Consumer,False
+ORD-10087,2024-07-20,North,Electronics,Partner,1,198.02,25,148.52,Consumer,False
+ORD-10088,2024-01-23,North,Apparel,Online,3,22.62,0,67.86,Consumer,False
+ORD-10089,2024-03-21,North,Grocery,Online,4,35.71,15,121.41,Consumer,False
+ORD-10090,2024-04-26,North,Grocery,Online,1,20.78,0,20.78,Small Business,False
+ORD-10091,2024-10-10,East,Grocery,Online,8,17.85,10,128.52,Consumer,False
+ORD-10092,2024-11-05,East,Grocery,Online,7,23.71,0,165.97,Consumer,False
+ORD-10093,2024-06-27,North,Grocery,Online,2,23.4,20,37.44,Consumer,False
+ORD-10094,2024-10-24,South,Grocery,Partner,5,16.84,25,63.15,Consumer,False
+ORD-10095,2024-08-18,South,Apparel,Online,6,78.69,10,424.93,Consumer,False
+ORD-10096,2024-11-14,South,Apparel,Online,1,80.6,5,76.57,Consumer,False
+ORD-10097,2024-06-10,East,Grocery,Online,4,15.11,5,57.42,Enterprise,False
+ORD-10098,2024-08-17,South,Grocery,Store,6,24.13,10,130.3,Enterprise,False
+ORD-10099,2024-05-15,West,Electronics,Online,6,221.1,20,1061.28,Consumer,False
+ORD-10100,2024-04-13,East,Home,Online,7,29.99,5,199.43,Consumer,False
+ORD-10101,2024-09-27,East,Electronics,Online,4,79.11,25,237.33,Enterprise,False
+ORD-10102,2024-05-19,West,Apparel,Partner,2,30.2,15,51.34,Enterprise,False
+ORD-10103,2024-09-05,North,Apparel,Partner,5,33.57,10,151.06,Consumer,False
+ORD-10104,2024-02-19,East,Home,Store,6,28.47,10,153.74,Small Business,False
+ORD-10105,2024-12-25,East,Electronics,Partner,1,64.01,15,54.41,Small Business,False
+ORD-10106,2024-01-21,East,Grocery,Online,5,16.63,20,66.52,,False
+ORD-10107,2024-01-10,East,Grocery,Store,8,27.28,0,218.24,Consumer,False
+ORD-10108,2024-09-11,South,Home,Online,4,63.28,20,202.5,Small Business,False
+ORD-10109,2024-10-25,North,Grocery,Store,5,13.58,25,50.93,Small Business,False
+ORD-10110,2024-01-05,South,Apparel,Online,3,64.95,25,146.14,Small Business,False
+ORD-10111,2024-11-14,North,Home,Online,7,152.08,0,1064.56,Small Business,False
+ORD-10112,2024-02-29,West,Electronics,Store,8,254.51,5,1934.28,Small Business,True
+ORD-10113,2024-05-18,East,Apparel,Online,5,45.11,20,180.44,Small Business,False
+ORD-10114,2024-04-11,East,Apparel,Online,6,44.9,0,269.4,Consumer,False
+ORD-10115,2024-01-25,South,Grocery,Store,2,4.2,20,6.72,Enterprise,False
+ORD-10116,2024-03-12,North,Apparel,Store,4,44.06,,176.24,Enterprise,False
+ORD-10117,2024-03-28,East,Home,Online,3,73.27,15,186.84,Consumer,False
+ORD-10118,2024-12-21,North,Apparel,Online,1,83.53,,83.53,Consumer,False
+ORD-10119,2024-10-08,North,Electronics,Store,4,121.35,10,436.86,Consumer,False
+ORD-10120,2024-01-17,North,Apparel,Online,4,63.37,10,228.13,Small Business,False
+ORD-10121,2024-02-22,North,Electronics,Store,5,247.3,0,1236.5,Small Business,False
+ORD-10122,2024-01-06,South,Apparel,Online,42,26.73,10,1010.39,Consumer,False
+ORD-10123,2024-04-29,East,Home,Online,2,56.74,0,113.48,Consumer,False
+ORD-10124,2024-08-19,North,Electronics,Online,6,193.84,15,988.58,Consumer,False
+ORD-10125,2024-02-06,North,Grocery,Store,2,30.45,10,54.81,Consumer,False
+ORD-10126,2024-02-01,North,Electronics,Online,4,351.35,10,1264.86,Small Business,False
+ORD-10127,2024-12-07,South,Apparel,Online,3,17.03,20,40.87,Small Business,False
+ORD-10128,2024-04-26,South,Electronics,Online,1,325.71,15,276.85,Small Business,False
+ORD-10129,2024-03-15,East,Home,Partner,7,70.07,5,465.97,Consumer,False
+ORD-10130,2024-09-30,East,Grocery,Online,2,14.82,20,23.71,Consumer,False
+ORD-10131,2024-08-06,South,Home,Online,4,35.64,10,128.3,Small Business,False
+ORD-10132,2024-10-18,East,Apparel,Partner,4,92.5,10,333.0,Consumer,False
+ORD-10133,2024-01-20,East,Electronics,Store,2,287.53,5,546.31,Consumer,False
+ORD-10134,2024-02-03,East,Apparel,Online,1,75.7,20,60.56,Consumer,False
+ORD-10135,2024-11-29,West,Grocery,Online,7,37.02,15,220.27,Small Business,False
+ORD-10136,2024-10-06,East,Home,Online,4,108.79,20,348.13,Small Business,False
+ORD-10137,2024-03-28,North,Apparel,Online,7,74.18,20,415.41,Small Business,False
+ORD-10138,2024-06-01,East,Home,Online,5,58.71,5,278.87,Consumer,False
+ORD-10139,2024-08-19,West,Home,Partner,7,91.17,5,606.28,Small Business,False
+ORD-10140,2024-10-12,North,Electronics,Online,6,101.15,0,606.9,Consumer,False
+ORD-10141,2024-03-02,East,Home,Online,4,57.83,,231.32,Small Business,False
+ORD-10142,2024-03-04,North,Electronics,Store,3,263.52,0,790.56,Consumer,False
+ORD-10143,2024-09-17,East,Electronics,Store,3,374.46,0,1123.38,Consumer,False
+ORD-10144,2024-06-27,East,Electronics,Store,2,410.36,10,738.65,Small Business,False
+ORD-10145,2024-11-24,North,Apparel,Store,8,15.52,20,99.33,Consumer,False
+ORD-10146,2024-08-19,East,Electronics,Store,4,264.98,,1059.92,Consumer,False
+ORD-10147,2024-12-10,South,Home,Partner,3,128.39,0,385.17,Consumer,False
+ORD-10148,2024-05-23,East,Home,Partner,2,83.69,0,167.38,Consumer,False
+ORD-10149,2024-12-13,South,Apparel,Online,6,44.48,10,240.19,Small Business,False
+ORD-10150,2024-05-27,South,Electronics,Partner,4,210.8,5,801.04,Consumer,False
+ORD-10151,2024-10-23,West,Grocery,Partner,1,27.43,5,26.06,Small Business,False
+ORD-10152,2024-03-16,North,Grocery,Online,7,12.54,10,79.0,,True
+ORD-10153,2024-07-27,South,Grocery,Online,7,28.8,25,151.2,Small Business,True
+ORD-10154,2024-02-24,South,Electronics,Online,4,122.35,5,464.93,Consumer,False
+ORD-10155,2024-10-30,South,Home,Online,8,106.52,10,766.94,Enterprise,False
+ORD-10156,2024-04-10,South,Apparel,Online,8,77.0,20,492.8,Consumer,False
+ORD-10157,2024-07-26,West,Grocery,Online,2,30.11,25,45.16,Enterprise,False
+ORD-10158,2024-11-02,South,Home,Store,2,152.11,25,228.17,Consumer,False
+ORD-10159,2024-07-04,South,Grocery,Store,5,13.75,0,68.75,Small Business,False
+ORD-10160,2024-04-22,West,Home,Online,3,66.33,25,149.24,Consumer,False
+ORD-10161,2024-10-25,West,Home,Partner,3,64.62,5,184.17,Enterprise,False
+ORD-10162,2024-06-13,South,Electronics,Online,7,378.09,10,2381.97,Consumer,False
+ORD-10163,2024-03-08,North,Apparel,Store,2,54.84,0,109.68,Enterprise,False
+ORD-10164,2024-08-21,North,Electronics,Online,2,330.2,25,495.3,Small Business,False
+ORD-10165,2024-05-14,East,Electronics,Store,1,396.93,20,317.54,Consumer,False
+ORD-10166,2024-09-11,East,Home,Store,1,141.42,20,113.14,Small Business,False
+ORD-10167,2024-01-03,North,Apparel,Store,2,60.13,10,108.23,Consumer,False
+ORD-10168,2024-06-20,East,Apparel,Online,3,74.24,5,211.58,Small Business,False
+ORD-10169,2024-03-21,West,Grocery,Online,2,34.05,15,57.88,Consumer,False
+ORD-10170,2024-07-03,West,Grocery,Online,5,19.42,10,87.39,Enterprise,False
+ORD-10171,2024-09-09,West,Electronics,Online,1,356.78,25,267.58,Small Business,False
+ORD-10172,2024-06-22,East,Electronics,Store,1,254.72,,254.72,Small Business,False
+ORD-10173,2024-03-31,North,Electronics,Partner,8,87.08,20,557.31,Small Business,False
+ORD-10174,2024-06-18,West,Home,Online,7,64.51,5,428.99,Small Business,False
+ORD-10175,2024-05-06,East,Electronics,Partner,4,414.43,20,1326.18,Enterprise,True
+ORD-10176,2024-12-15,North,Grocery,Partner,3,28.97,10,78.22,Consumer,False
+ORD-10177,2024-06-05,East,Apparel,Partner,6,36.52,5,208.16,Consumer,False
+ORD-10178,2024-11-07,North,Electronics,Online,6,203.05,15,1035.56,Consumer,False
+ORD-10179,2024-01-05,West,Grocery,Store,8,21.68,20,138.75,Enterprise,False
+ORD-10180,2024-01-03,South,Electronics,Online,7,393.45,5,2616.44,Consumer,False
+ORD-10013,2024-12-03,South,Grocery,Online,3,15.19,0,45.57,Enterprise,False
+ORD-10078,2024-04-27,North,Electronics,Store,3,296.23,10,799.82,Consumer,False

@@ -1,6 +1,6 @@
 # DataPilot architecture
 
-DataPilot is a modular monolith. Phase 1 established configuration, safe logging, and package boundaries; Phase 2 added ingestion, profiling, and temporary sessions; Phase 3 added restricted deterministic analysis; Phase 4 adds optional AI planning, verified explanation, and `/ask` orchestration; Phase 5 adds the Streamlit frontend (upload, explorer, analyst, result presentation, and in-session history); Phase 6 adds aggregate quality reporting, declarative data preparation, and copy-on-write dataset versions. Data and analysis own computation. FastAPI owns HTTP orchestration; the frontend is a presentation-only HTTP client.
+DataPilot is a modular monolith. Phase 1 established configuration, safe logging, and package boundaries; Phase 2 added ingestion, profiling, and temporary sessions; Phase 3 added restricted deterministic analysis; Phase 4 adds optional AI planning, verified explanation, and `/ask` orchestration; Phase 5 adds the Streamlit frontend (upload, explorer, analyst, result presentation, and in-session history); Phase 6 adds aggregate quality reporting, declarative data preparation, and copy-on-write dataset versions; Phase 7 adds the demo experience: curated sample datasets with guided deterministic plans, quality-panel depth, analysis CSV download, dataset snapshot export, and packaging (Docker, CI, documentation). Data and analysis own computation. FastAPI owns HTTP orchestration; the frontend is a presentation-only HTTP client.
 
 ## Modules
 
@@ -8,22 +8,53 @@ DataPilot is a modular monolith. Phase 1 established configuration, safe logging
 | --- | --- | --- |
 | `datapilot.core` | Settings, application errors, structured logging, secret redaction | Pydantic and the standard library |
 | `datapilot.api` | HTTP adapter, health/dataset/analysis/plan/ask routes, lifespan and safe errors | Core, data, analysis, AI, schemas, FastAPI |
-| `datapilot.data` | Safe CSV/XLSX ingestion, column typing, Pandas profiling, isolated temporary dataset sessions | `datapilot.core`, Pandas, openpyxl |
+| `datapilot.data` | Safe CSV/XLSX ingestion, column typing, Pandas profiling, isolated temporary dataset sessions, snapshot export | `datapilot.core`, Pandas, openpyxl |
 | `datapilot.preparation` | Declarative preparation plan schema, sequential dataset-aware validation, deterministic Pandas execution | `datapilot.core`, `datapilot.data`, Pandas |
 | `datapilot.analysis` | Analysis plan schema, plan validation, restricted query compilation, bounded execution, structured results | `datapilot.core`, `datapilot.data`, Pandas, DuckDB |
 | `datapilot.schemas` | Strict AI envelopes/claims and public HTTP contracts | Pydantic, analysis contracts |
-| `frontend` | Workspace UI adapter: HTTP client, session state, chart eligibility, result rendering | Streamlit, httpx; no `datapilot` implementation module |
+| `frontend` | Workspace UI adapter: HTTP client, session state, chart eligibility, result rendering, sample catalog, safe export helpers, native page links | Streamlit, httpx; no `datapilot` implementation module |
 | `datapilot.ai` | Provider, planning context/service, bounded explanation, validation and rendering | Core, profiling, analysis contracts/compiler, schemas; httpx only in `openai_provider.py` |
 
 The API and the UI must not become two places that calculate results. Profiling lives in `datapilot.data.profiling`; analysis lives in `datapilot.analysis`. Adapters call these modules or use the API.
 
 `datapilot.analysis` must never import `datapilot.api`, `datapilot.schemas`, FastAPI, Streamlit, or an LLM client. The calculation path has no knowledge of HTTP or of any model provider; this is enforced by `tests/test_boundaries.py`.
 
+## System overview
+
+```mermaid
+flowchart LR
+    subgraph Browser["Browser"]
+        UI["Streamlit workspace<br/>frontend/views/*"]
+        Client["ApiClient (httpx)<br/>strict response parsing"]
+        UI --> Client
+    end
+
+    Client -- "HTTP / JSON" --> API
+
+    subgraph Backend["FastAPI modular monolith"]
+        API["API routes<br/>datasets · preparations · analysis · ai"]
+        Store["DatasetSessionStore<br/>temp sessions · versions · export"]
+        Prep["Preparation engine<br/>Pydantic plan → Pandas copy"]
+        Engine["Deterministic analysis engine<br/>plan → DuckDB SQL"]
+        AI["AI layer (optional)<br/>planning · explanation validation"]
+        API --> Store
+        API --> Prep
+        API --> Engine
+        API --> AI
+        AI --> Engine
+        Store --> Disk[("Temp session files<br/>metadata + dataset.csv/xlsx/json")]
+    end
+```
+
+The frontend and backend are separate processes in both local development and
+Docker Compose. The backend holds every rule; the frontend only renders what
+the API returns.
+
 ## Runtime boundaries
 
 - Python 3.12 is the only supported interpreter. Dependencies are exact pins in `pyproject.toml` and are installed into `.venv`.
 - Pandas provides ingestion, profiling, and column typing. DuckDB executes analysis queries. Neither is reachable from `datapilot.core`.
-- Settings come from the environment and an optional `.env` file. AI defaults off and requires a key when enabled. `OPENAI_API_KEY` is a `SecretStr`; serialization reports only set/unset. Only the API lifespan extracts it to construct the provider. Detailed environment defaults are in README and `.env.example`.
+- Settings come from the environment and an optional `.env` file. AI defaults off and requires a key when enabled. `OPENAI_API_KEY` is a `SecretStr`; serialization reports only set/unset. Only the API lifespan extracts it to construct the provider. `.env.example` is the canonical complete configuration reference; README highlights the most relevant settings.
 - Logs are single-line JSON. The formatter redacts bearer tokens, `sk-` keys, and assignments to secret-like names.
 - `DataPilotError` responses contain an error code and a message. They do not include tracebacks.
 - Datasets are stored only under the configured temporary application directory, in unpredictable UUID session directories. Expiration cleanup removes only safe direct-child directories with DataPilot-managed contents; unknown files, links, and paths outside the canonical root are not traversed. Uploaded names never form storage paths. Invalid or incomplete managed session directories are cleaned up; invalid metadata is not exposed to clients.
@@ -202,14 +233,18 @@ The Streamlit app is a pure presentation adapter. It reaches the backend only th
 
 ```
 frontend/
-  api_client.py   HTTP contracts; strict payload validation; value-free plan summary
-  errors.py       typed failures with safe, fixed user messages
-  state.py        one namespaced session-state namespace; dataset-scoped schema cache
-  history.py      in-session analysis records: creation, ordering, validation
-  charts.py       pure chart eligibility + chart rows (no Streamlit, no HTTP)
-  results.py      result layout: explanation, metrics, table, chart, metadata
-  prepare.py      pure plan construction and operation-id attempt helpers
-  views/          home, dataset, explorer, prepare, analyst, history (one page each)
+  streamlit_app.py  navigation entry point; builds and registers the six pages
+  api_client.py     HTTP contracts; strict payload validation; value-free plan summary
+  errors.py         typed failures with safe, fixed user messages
+  state.py          one namespaced session-state namespace; dataset-scoped schema cache
+  history.py        in-session analysis records: creation, ordering, validation
+  charts.py         pure chart eligibility + chart rows (no Streamlit, no HTTP)
+  results.py        result layout, deterministic demo rendering, CSV download
+  prepare.py        pure plan construction and operation-id attempt helpers
+  samples.py        curated sample definitions and their guided analysis plans
+  export.py         safe CSV serialisation and filename sanitisation
+  navigation.py     native cross-page links using the registered st.Page objects
+  views/            home, dataset, explorer, prepare, analyst, history (one page each)
 ```
 
 ### Result presentation
@@ -247,4 +282,26 @@ History is deliberately outside `ACTIVE_DATASET_KEYS`. Switching, clearing, or d
 
 `state.cached_schema` is dataset-scoped: a schema cached for one dataset is never returned for another, so chart eligibility for a historical entry uses that entry's schema or, failing that, the returned values alone.
 
-Tests use controlled external providers/transports while running real internal schema validation, deterministic analysis, payload construction, preparation execution, and rendering. Schema, provider, planning, explanation, API, security, boundary, dataset, preparation, and concurrency suites run offline. Windows link-dependent skips and the existing TestClient deprecation warning are reported, not hidden. No forecasting or reporting capability is implemented; Phase 5 adds the frontend presentation and Phase 6 the preparation/versioning workflow described above.
+Tests use controlled external providers/transports while running real internal schema validation, deterministic analysis, payload construction, preparation execution, and rendering. Schema, provider, planning, explanation, API, security, boundary, dataset, preparation, and concurrency suites run offline. Windows link-dependent skips and the existing TestClient deprecation warning are reported, not hidden. No forecasting or PDF reporting capability is implemented; Phase 5 adds the frontend presentation, Phase 6 the preparation/versioning workflow, and Phase 7 the demo experience described below.
+
+## Demo experience (Phase 7)
+
+### Samples and guided deterministic plans
+
+`samples/` holds three synthetic CSV files (Retail Sales, E-commerce Customers, Support Operations) and a README documenting their columns, quality issues, and questions. `frontend/samples.py` defines the catalog and each question's fixed plan; it is pure data with no Streamlit or HTTP imports. The Dataset view uploads a sample through the normal `POST /datasets` path (`views/upload.py:load_sample`) and tags the resulting dataset id in session state (`ACTIVE_SAMPLE`). The tag is keyed by dataset id, so opening a derived version (which has a new id) never inherits the sample's questions.
+
+The Analyst view offers the active sample's questions. Selecting one fills the question box through a one-shot `ASK_DRAFT` value consumed at the top of the next render, which rotates the form nonce and gives the text area a fresh identity. **Run deterministic demo** sends the question's plan to `POST /datasets/{id}/analysis` through `ApiClient.run_analysis`, which parses the response into `DeterministicAnalysis` (the shared `AskAnalysis` projection plus the `execution` block). The result is rendered by `results.render_deterministic_result`, labelled **Deterministic Demo**, and shows the plan, generated SQL, evidence, and the same CSV download. No AI explanation is attached and `/ask` is untouched. Deterministic runs are not added to session History, which remains AI-only.
+
+`tests/test_samples.py` uploads each sample and executes every guided plan against the real backend; `tests/test_frontend_sample_flow.py` drives the real `AppTest` widget tree for sample loading, question selection, deterministic runs, and AI-disabled guidance.
+
+### Quality visibility, downloads, and navigation
+
+`views/prepare.py` renders the quality fields the client already parsed: numeric summaries with interquartile outlier counts and bounds, categorical distinct counts with the most frequent values, and the correlation matrix with its truncation notice. Unavailable correlation is explained; nothing is recalculated in the frontend. The version table adds the short dataset id and an active-file caption from metadata already fetched.
+
+Analysis results offer a CSV download built from the verified rows already returned (`frontend/export.py`, `results.py`); no analysis is re-run. `GET /datasets/{id}/export?format=csv|xlsx` returns the canonical stored file when it already matches the format. Otherwise the session is validated and a caller-owned frame snapshot is captured under the store lock; all serialization happens after the lock is released, so a large workbook cannot block other dataset operations. XLSX exports first apply a conservative, coarse output-size/cell-count gate of 24 estimated bytes per cell against `DATAPILOT_MAX_UPLOAD_SIZE_BYTES`, then check the final serialized bytes as well; oversize exports return `413 dataset_export_too_large`. The estimate is not a reliable memory bound. Serialization uses OpenPyXL write-only mode to reduce memory use, but Pandas may still buffer rows/cells, so the operation is not strictly constant-memory. Typed-JSON versions are supported through the same path, and the source is never modified. Expired, unknown, and malformed ids keep their existing errors. Response headers set a safe content type, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and a sanitized `Content-Disposition` with an ASCII fallback plus RFC 5987 UTF-8 name.
+
+`frontend/navigation.py` renders native `st.page_link` controls using the current session's registered `st.Page` objects (stored in session state); isolated view renders simply skip the links. The Dataset page exposes sample loading, upload, snapshot download, and next-step links; Home, Explorer, Prepare, and Analyst point to the next step.
+
+### Packaging
+
+`Dockerfile` builds one image that installs the pinned package and copies the frontend and samples; `docker-compose.yml` runs two services from it (`api` on 8000, `web` on 8501 with `DATAPILOT_API_BASE_URL=http://api:8000`), keeping one process per container and the single-worker assumption. `.dockerignore` excludes `.env` files, virtual environments, tests, and caches. `.github/workflows/ci.yml` installs the project with dev dependencies on Python 3.12, byte-compiles sources, and runs the offline test suite with AI disabled. `tests/test_e2e_demo_journey.py` verifies the essential journey at the API level and the answered-analysis history path with a fake model provider.
