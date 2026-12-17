@@ -7,9 +7,16 @@ accepts SQL or Python, and no model output is ever executed.
 """
 
 import asyncio
+import logging
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response, status
 
+from datapilot.ai.conversation import (
+    ConversationStore,
+    ConversationTurn,
+    apply_sharing_policy,
+    build_assistant_summary,
+)
 from datapilot.ai.explanation_service import ExplanationService
 from datapilot.ai.planning import PlanningService
 from datapilot.analysis.engine import AnalysisEngine
@@ -29,10 +36,13 @@ from datapilot.schemas.ask import (
     AskRequest,
     AskResponse,
     AskUnsupported,
+    ConversationResponse,
+    ConversationTurnResponse,
 )
 from datapilot.schemas.assistant import PlannedEnvelope, UnsupportedEnvelope
 
 router = APIRouter(prefix="/datasets", tags=["ai"])
+logger = logging.getLogger("datapilot.api.ai")
 
 
 def _store(request: Request) -> DatasetSessionStore:
@@ -41,6 +51,10 @@ def _store(request: Request) -> DatasetSessionStore:
 
 def _engine(request: Request) -> AnalysisEngine:
     return request.app.state.analysis_engine
+
+
+def _conversations(request: Request) -> ConversationStore:
+    return request.app.state.conversation_store
 
 
 def _planning(request: Request) -> PlanningService:
@@ -73,6 +87,51 @@ async def plan_dataset(
     return await asyncio.to_thread(service.plan, frame, body.question)
 
 
+@router.get(
+    "/{dataset_id}/conversation",
+    response_model=ConversationResponse,
+)
+async def get_dataset_conversation(
+    request: Request,
+    dataset_id: str,
+) -> ConversationResponse:
+    """Return the bounded conversation context active for this dataset."""
+
+    await asyncio.to_thread(_store(request).get_metadata, dataset_id)
+    settings = request.app.state.settings
+    raw_turns = await asyncio.to_thread(_conversations(request).turns, dataset_id)
+    turns = apply_sharing_policy(
+        raw_turns,
+        share_aggregates=settings.ai_share_aggregate_results,
+        max_message_chars=settings.ai_context_max_message_chars,
+    )
+    return ConversationResponse(
+        dataset_id=dataset_id,
+        turns=[
+            ConversationTurnResponse(
+                question=turn.question,
+                assistant=turn.assistant,
+            )
+            for turn in turns
+        ],
+    )
+
+
+@router.delete(
+    "/{dataset_id}/conversation",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def clear_dataset_conversation(
+    request: Request,
+    dataset_id: str,
+) -> Response:
+    """Clear conversation context without touching the dataset or history."""
+
+    await asyncio.to_thread(_store(request).get_metadata, dataset_id)
+    await asyncio.to_thread(_conversations(request).discard, dataset_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post(
     "/{dataset_id}/ask",
     response_model=AskResponse,
@@ -85,15 +144,25 @@ async def ask_dataset(
     """Plan, execute, and explain one question about a stored dataset.
 
     The plan is executed only after the planning service has validated it
-    against the dataset. A refusal short-circuits before any execution.
+    against the dataset. A refusal short-circuits before any execution. On a
+    successful answer, one bounded conversation turn is recorded for the same
+    dataset id so a later question can refer back to it.
     """
 
     planning = _planning(request)
     explaining = _explaining(request)
     engine = _engine(request)
+    conversations = _conversations(request)
+    settings = request.app.state.settings
 
     frame = await asyncio.to_thread(_store(request).load_dataset, dataset_id)
-    envelope = await asyncio.to_thread(planning.plan, frame, body.question)
+    snapshot = await asyncio.to_thread(conversations.snapshot, dataset_id)
+    envelope = await asyncio.to_thread(
+        planning.plan,
+        frame,
+        body.question,
+        conversation=snapshot.turns,
+    )
     if isinstance(envelope, UnsupportedEnvelope):
         return AskUnsupported(status="unsupported", reason_code=envelope.reason_code)
 
@@ -121,6 +190,25 @@ async def ask_dataset(
     explanation = await asyncio.to_thread(
         explaining.explain, body.question, final_plan, result
     )
+
+    summary = build_assistant_summary(
+        result,
+        share_aggregates=settings.ai_share_aggregate_results,
+        max_chars=settings.ai_context_max_message_chars,
+    )
+    turn = ConversationTurn(question=body.question.strip(), assistant=summary)
+    try:
+        await asyncio.to_thread(_store(request).get_metadata, dataset_id)
+    except DataPilotError:
+        # The dataset expired or was deleted while this request was in flight.
+        pass
+    else:
+        try:
+            await asyncio.to_thread(
+                conversations.append_turn, dataset_id, snapshot.epoch, turn
+            )
+        except Exception:
+            logger.warning("Conversation context could not be updated.")
 
     return AskAnswered(
         status="answered",

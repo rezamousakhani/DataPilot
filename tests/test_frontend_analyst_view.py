@@ -19,6 +19,8 @@ from frontend.api_client import (
     AskAnswer,
     AskExplanation,
     AskFilter,
+    ConversationTurn,
+    ConversationView,
     DatasetColumn,
     DatasetColumnSchema,
     DatasetMetadata,
@@ -106,15 +108,20 @@ class _FakeClient:
         error: FrontendError | None = None,
         schema_error: FrontendError | None = None,
         analysis_error: FrontendError | None = None,
+        conversation_error: FrontendError | None = None,
     ) -> None:
         self._answer = answer or _answered()
         self._error = error
         self._schema_error = schema_error
         self._analysis_error = analysis_error
+        self._conversation_error = conversation_error
         self.questions: list[tuple[str, str]] = []
         self.schema_calls: list[str] = []
         self.analysis_plans: list[tuple[str, dict[str, Any]]] = []
         self.analysis_result = _deterministic()
+        self.turns: dict[str, tuple[ConversationTurn, ...]] = {}
+        self.conversation_calls: list[str] = []
+        self.cleared: list[str] = []
         self.closed = 0
 
     def __enter__(self) -> "_FakeClient":
@@ -147,6 +154,19 @@ class _FakeClient:
         if self._analysis_error is not None:
             raise self._analysis_error
         return self.analysis_result
+
+    def get_conversation(self, dataset_id: str) -> ConversationView:
+        self.conversation_calls.append(dataset_id)
+        if self._conversation_error is not None:
+            raise self._conversation_error
+        return ConversationView(
+            dataset_id=dataset_id,
+            turns=self.turns.get(dataset_id, ()),
+        )
+
+    def clear_conversation(self, dataset_id: str) -> None:
+        self.cleared.append(dataset_id)
+        self.turns.pop(dataset_id, None)
 
 
 def _render(client: _FakeClient, monkeypatch: pytest.MonkeyPatch) -> AppTest:
@@ -844,3 +864,96 @@ def test_failed_plan_builder_submission_clears_stale_result_on_api_failure(
     assert client.analysis_plans == [(DATASET_ID, {"operation": "count_rows"})]
     assert app.session_state[state_module.PLAN_BUILDER_RESULT] is None
     assert "Deterministic demo result" not in [s.value for s in app.subheader]
+
+
+# ---------------------------------------------------------------------------
+# Conversation context display and clearing
+# ---------------------------------------------------------------------------
+
+
+def test_conversation_turns_are_shown_for_the_active_dataset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    client.turns[DATASET_ID] = (
+        ConversationTurn(question="Which region is largest?", assistant="{}"),
+    )
+    monkeypatch.setattr(analyst, "ApiClient", lambda: client)
+
+    app = _with_dataset(AppTest.from_string(SCRIPT)).run()
+
+    captions = " ".join(caption.value for caption in app.caption)
+    assert "Which region is largest?" in captions
+    assert any(button.label == "Clear conversation" for button in app.button)
+
+
+def test_clearing_conversation_keeps_history_and_dataset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    client.turns[DATASET_ID] = (
+        ConversationTurn(question="first question", assistant="{}"),
+    )
+    monkeypatch.setattr(analyst, "ApiClient", lambda: client)
+
+    app = _with_dataset(AppTest.from_string(SCRIPT)).run()
+    _ask(app, "how many rows?")
+    assert len(app.session_state[state_module.ANALYSIS_HISTORY]) == 1
+
+    app.run()
+    clear_button = next(
+        button for button in app.button if button.label == "Clear conversation"
+    )
+    clear_button.click().run()
+
+    assert list(app.exception) == []
+    assert client.cleared == [DATASET_ID]
+    stored_conversation = app.session_state[state_module.CONVERSATION]
+    assert stored_conversation is None or stored_conversation.get("turns") == ()
+    assert app.session_state[state_module.LAST_ANSWER] is None
+    assert len(app.session_state[state_module.ANALYSIS_HISTORY]) == 1
+    assert app.session_state[state_module.DATASET_ID] == DATASET_ID
+
+
+def test_dataset_switch_hides_previous_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    client.turns[DATASET_ID] = (
+        ConversationTurn(question="old dataset question", assistant="{}"),
+    )
+    monkeypatch.setattr(analyst, "ApiClient", lambda: client)
+
+    app = _with_dataset(AppTest.from_string(SCRIPT)).run()
+    assert "old dataset question" in " ".join(c.value for c in app.caption)
+
+    other_id = "b" * 32
+    app.session_state[state_module.DATASET_ID] = other_id
+    app.session_state[state_module.DATASET_METADATA] = DatasetMetadata(
+        dataset_id=other_id,
+        filename="other.csv",
+        file_type="csv",
+        row_count=5,
+        column_count=2,
+        columns=(),
+        created_at="2026-12-11T17:00:00+00:00",
+        expires_at="2026-12-11T18:00:00+00:00",
+    )
+    app.run()
+
+    assert "old dataset question" not in " ".join(c.value for c in app.caption)
+
+
+def test_conversation_fetch_failure_does_not_block_the_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient(
+        conversation_error=FrontendError(ErrorKind.UNAVAILABLE)
+    )
+    monkeypatch.setattr(analyst, "ApiClient", lambda: client)
+
+    app = _with_dataset(AppTest.from_string(SCRIPT)).run()
+
+    assert list(app.exception) == []
+    assert len(app.text_area) == 1
+    assert len(app.error) == 0

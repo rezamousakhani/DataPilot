@@ -82,6 +82,8 @@ SAMPLE_GUIDANCE = f"{STATE_PREFIX}sample_guidance"
 ASK_DRAFT = f"{STATE_PREFIX}ask_draft"
 #: The last deterministic demo run, tagged with the dataset it belongs to.
 DEMO_RESULT = f"{STATE_PREFIX}demo_result"
+#: The conversation context view for the active dataset, tagged with its id.
+CONVERSATION = f"{STATE_PREFIX}conversation"
 #: The last generic deterministic Plan Builder run for this dataset.
 PLAN_BUILDER_RESULT = f"{STATE_PREFIX}plan_builder_result"
 #: The last prepared dataset download, tagged with its dataset and format.
@@ -121,6 +123,7 @@ DEFAULTS: dict[str, Any] = {
     SAMPLE_GUIDANCE: None,
     ASK_DRAFT: None,
     DEMO_RESULT: None,
+    CONVERSATION: None,
     PLAN_BUILDER_RESULT: None,
     DATASET_EXPORT: None,
     EXPORT_FORMAT: "csv",
@@ -151,6 +154,7 @@ ACTIVE_DATASET_KEYS: tuple[str, ...] = (
     SAMPLE_GUIDANCE,
     ASK_DRAFT,
     DEMO_RESULT,
+    CONVERSATION,
     PLAN_BUILDER_RESULT,
     DATASET_EXPORT,
 )

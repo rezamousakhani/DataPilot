@@ -40,6 +40,8 @@ from frontend.api_client import (
     ASK_QUESTION_MAX_CHARS,
     ApiClient,
     AskAnswer,
+    ConversationTurn,
+    ConversationView,
     DatasetMetadata,
     DatasetSchema,
     DeterministicAnalysis,
@@ -150,6 +152,75 @@ def _record_history(
     st.session_state[state_module.ANALYSIS_HISTORY] = history_module.append_entry(
         existing, entry
     )
+
+
+def _stored_conversation(dataset_id: str) -> tuple[ConversationTurn, ...]:
+    """The last fetched conversation view, only when it matches this dataset."""
+
+    record = st.session_state.get(state_module.CONVERSATION)
+    if not isinstance(record, dict) or record.get("dataset_id") != dataset_id:
+        return ()
+    turns = record.get("turns")
+    if not isinstance(turns, (list, tuple)):
+        return ()
+    if any(not isinstance(turn, ConversationTurn) for turn in turns):
+        return ()
+    return tuple(turns)
+
+
+def _load_conversation(
+    client: ApiClient,
+    dataset_id: str,
+) -> tuple[ConversationTurn, ...]:
+    """Fetch the backend's bounded context for this dataset, degrading safely."""
+
+    getter = getattr(client, "get_conversation", None)
+    if not callable(getter):
+        return _stored_conversation(dataset_id)
+    try:
+        view = getter(dataset_id)
+    except FrontendError:
+        return _stored_conversation(dataset_id)
+    if not isinstance(view, ConversationView) or view.dataset_id != dataset_id:
+        return ()
+    st.session_state[state_module.CONVERSATION] = {
+        "dataset_id": dataset_id,
+        "turns": view.turns,
+    }
+    return view.turns
+
+
+def _render_conversation(
+    client: ApiClient,
+    dataset_id: str,
+    turns: tuple[ConversationTurn, ...],
+) -> None:
+    """Show the active dataset's prior questions and a safe clear action."""
+
+    if not turns:
+        return
+    with st.expander(f"Conversation context ({len(turns)} prior turn(s))"):
+        st.caption(
+            "Follow-up questions on this dataset can refer to these earlier "
+            "turns. Context expires automatically and is never shared with "
+            "another dataset."
+        )
+        for index, turn in enumerate(turns, start=1):
+            st.caption(f"{index}. {turn.question}")
+    if st.button(
+        "Clear conversation",
+        key=f"{state_module.STATE_PREFIX}clear_conversation",
+    ):
+        clearer = getattr(client, "clear_conversation", None)
+        try:
+            if callable(clearer):
+                clearer(dataset_id)
+        except FrontendError as error:
+            st.error(describe_api_error(error))
+            return
+        st.session_state[state_module.CONVERSATION] = None
+        st.session_state[state_module.LAST_ANSWER] = None
+        st.rerun()
 
 
 def _sample_for(dataset_id: str) -> samples_module.SampleDataset | None:
@@ -632,12 +703,16 @@ def render() -> None:
             submitted = st.form_submit_button("Ask", type="primary")
 
         if not submitted:
+            conversation = _load_conversation(client, dataset_id)
+            _render_conversation(client, dataset_id, conversation)
             _render_stored_result(dataset_id, metadata)
             _render_examples(dataset_id, sample, metadata, client)
             _render_plan_builder(dataset_id, metadata, client)
             return
         if not isinstance(question, str) or not question.strip():
             st.warning("Enter a question first.")
+            conversation = _load_conversation(client, dataset_id)
+            _render_conversation(client, dataset_id, conversation)
             _render_examples(dataset_id, sample, metadata, client)
             _render_plan_builder(dataset_id, metadata, client)
             return
@@ -663,6 +738,9 @@ def render() -> None:
         st.session_state[state_module.ASK_NONCE] = int(nonce) + 1
         _store_answer(dataset_id, asked, answer)
         _record_history(dataset_id, metadata.filename, asked, answer)
+        # Keep the displayed conversation in sync for the next rerun; the
+        # backend remains the authoritative store for follow-up context.
+        _load_conversation(client, dataset_id)
         render_result(
             answer,
             question=asked,

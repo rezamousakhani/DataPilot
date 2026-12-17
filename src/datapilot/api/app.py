@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from datapilot import __version__
+from datapilot.ai.conversation import ConversationStore
 from datapilot.ai.explanation_service import ExplanationService
 from datapilot.ai.openai_provider import OpenAICompatibleProvider
 from datapilot.ai.planning import PlanningService
@@ -158,6 +159,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging(current)
     dataset_store = DatasetSessionStore(current)
     analysis_engine = AnalysisEngine(current)
+    conversation_store = ConversationStore(current)
 
     # The provider is created and closed only by the lifespan below. Tests
     # replace ``OpenAICompatibleProvider`` in this module with a fake factory.
@@ -245,6 +247,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = current
     app.state.dataset_store = dataset_store
     app.state.analysis_engine = analysis_engine
+    app.state.conversation_store = conversation_store
     app.state.planning_service = None
     app.state.explanation_service = None
 

@@ -240,4 +240,7 @@ def export_dataset(
 )
 def delete_dataset(request: Request, dataset_id: str) -> Response:
     _store(request).delete_dataset(dataset_id)
+    conversations = getattr(request.app.state, "conversation_store", None)
+    if conversations is not None:
+        conversations.discard(dataset_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

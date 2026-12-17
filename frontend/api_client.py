@@ -1270,6 +1270,51 @@ class AskAnswer:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class ConversationTurn:
+    """One prior turn returned by the backend conversation context endpoint."""
+
+    question: str
+    assistant: str
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "ConversationTurn":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="conversation turn is not an object",
+            )
+        return cls(
+            question=_required_text(payload, "question"),
+            assistant=_required_text(payload, "assistant"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationView:
+    """The bounded conversation context active for one dataset."""
+
+    dataset_id: str
+    turns: tuple[ConversationTurn, ...]
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "ConversationView":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="conversation payload is not an object",
+            )
+        dataset_id = _required_text(payload, "dataset_id")
+        raw_turns = payload.get("turns")
+        if not isinstance(raw_turns, list):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="conversation turns are missing",
+            )
+        turns = tuple(ConversationTurn.from_payload(entry) for entry in raw_turns)
+        return cls(dataset_id=dataset_id, turns=turns)
+
+
 def _text_list(payload: dict[str, Any], key: str) -> tuple[str, ...]:
     value = payload.get(key)
     if not isinstance(value, list):
@@ -1617,6 +1662,34 @@ class ApiClient:
             json={"question": question},
         )
         return AskAnswer.from_payload(payload)
+
+    def get_conversation(self, dataset_id: str) -> ConversationView:
+        """Return the bounded conversation context active for one dataset."""
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        payload = self._request_json(
+            "GET",
+            f"/datasets/{quote(dataset_id, safe='')}/conversation",
+        )
+        view = ConversationView.from_payload(payload)
+        if view.dataset_id != dataset_id:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="conversation dataset does not match the request",
+            )
+        return view
+
+    def clear_conversation(self, dataset_id: str) -> None:
+        """Clear conversation context for one dataset; history is untouched."""
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        response = self._send(
+            "DELETE",
+            f"/datasets/{quote(dataset_id, safe='')}/conversation",
+        )
+        self._require_success(response)
 
     def run_analysis(
         self,

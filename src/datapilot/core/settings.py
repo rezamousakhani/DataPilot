@@ -192,6 +192,36 @@ class Settings(BaseSettings):
         default=True,
         validation_alias="DATAPILOT_AI_SHARE_AGGREGATE_RESULTS",
     )
+    ai_context_ttl_seconds: int = Field(
+        default=1800,
+        ge=1,
+        le=86400,
+        validation_alias="DATAPILOT_AI_CONTEXT_TTL_SECONDS",
+    )
+    ai_context_max_turns: int = Field(
+        default=6,
+        ge=1,
+        le=20,
+        validation_alias="DATAPILOT_AI_CONTEXT_MAX_TURNS",
+    )
+    ai_context_max_bytes: int = Field(
+        default=8192,
+        ge=64,
+        le=65536,
+        validation_alias="DATAPILOT_AI_CONTEXT_MAX_BYTES",
+    )
+    ai_context_max_message_chars: int = Field(
+        default=500,
+        ge=32,
+        le=4000,
+        validation_alias="DATAPILOT_AI_CONTEXT_MAX_MESSAGE_CHARS",
+    )
+    ai_context_max_conversations: int = Field(
+        default=50,
+        ge=1,
+        le=1000,
+        validation_alias="DATAPILOT_AI_CONTEXT_MAX_CONVERSATIONS",
+    )
     openai_api_key: SecretStr = Field(
         default_factory=lambda: SecretStr(""),
         validation_alias="OPENAI_API_KEY",

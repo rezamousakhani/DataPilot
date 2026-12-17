@@ -625,3 +625,105 @@ def test_validate_analysis_plan_rejects_a_mismatched_dataset() -> None:
             client.validate_analysis_plan(DATASET_ID, {"operation": "count_rows"})
 
     assert excinfo.value.kind is ErrorKind.INVALID_RESPONSE
+
+
+# ---------------------------------------------------------------------------
+# Conversation context endpoints
+# ---------------------------------------------------------------------------
+
+
+def test_get_conversation_parses_bounded_turns() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["method"] = request.method
+        captured["path"] = request.url.path
+        return httpx.Response(
+            200,
+            json={
+                "dataset_id": DATASET_ID,
+                "turns": [
+                    {"question": "first?", "assistant": '{"operation":"sum"}'}
+                ],
+            },
+        )
+
+    with _client(handler) as client:
+        view = client.get_conversation(DATASET_ID)
+
+    assert captured == {
+        "method": "GET",
+        "path": f"/datasets/{DATASET_ID}/conversation",
+    }
+    assert view.dataset_id == DATASET_ID
+    assert len(view.turns) == 1
+    assert view.turns[0].question == "first?"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"dataset_id": DATASET_ID, "turns": "not a list"},
+        {"dataset_id": DATASET_ID, "turns": [{"question": 1, "assistant": "a"}]},
+        {"dataset_id": DATASET_ID, "turns": [{"question": "q"}]},
+        {"dataset_id": DATASET_ID},
+        [],
+    ],
+)
+def test_get_conversation_rejects_malformed_payloads(payload: object) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    with _client(handler) as client:
+        with pytest.raises(FrontendError) as excinfo:
+            client.get_conversation(DATASET_ID)
+
+    assert excinfo.value.kind is ErrorKind.INVALID_RESPONSE
+
+
+def test_get_conversation_rejects_a_dataset_mismatch() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"dataset_id": "b" * 32, "turns": []}
+        )
+
+    with _client(handler) as client:
+        with pytest.raises(FrontendError) as excinfo:
+            client.get_conversation(DATASET_ID)
+
+    assert excinfo.value.kind is ErrorKind.INVALID_RESPONSE
+
+
+def test_clear_conversation_sends_delete_and_accepts_no_content() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["method"] = request.method
+        captured["path"] = request.url.path
+        return httpx.Response(204)
+
+    with _client(handler) as client:
+        client.clear_conversation(DATASET_ID)
+
+    assert captured == {
+        "method": "DELETE",
+        "path": f"/datasets/{DATASET_ID}/conversation",
+    }
+
+
+def test_clear_conversation_maps_http_errors() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            404,
+            json={
+                "error": "dataset_not_found",
+                "message": "The dataset is not available.",
+            },
+        )
+
+    with _client(handler) as client:
+        with pytest.raises(FrontendError) as excinfo:
+            client.clear_conversation(DATASET_ID)
+
+    assert excinfo.value.kind is ErrorKind.HTTP
+    assert excinfo.value.status_code == 404

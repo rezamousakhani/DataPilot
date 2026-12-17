@@ -221,6 +221,24 @@ class AskUnsupported(BaseModel):
     reason_code: UnsupportedReason
 
 
+class ConversationTurnResponse(BaseModel):
+    """One completed turn in a dataset's bounded conversation context."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: str
+    assistant: str
+
+
+class ConversationResponse(BaseModel):
+    """The bounded conversation context currently active for one dataset."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_id: str
+    turns: list[ConversationTurnResponse]
+
+
 AskResponse = Annotated[
     AskAnswered | AskUnsupported,
     Field(discriminator="status"),
@@ -235,4 +253,6 @@ __all__ = [
     "AskResponse",
     "AskStepPlan",
     "AskUnsupported",
+    "ConversationResponse",
+    "ConversationTurnResponse",
 ]

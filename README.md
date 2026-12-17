@@ -24,6 +24,7 @@ and talks to the backend over HTTP.
 | **Deterministic demo without an AI key** | Guided questions execute fixed, validated plans through `POST /datasets/{id}/analysis`. Results are labelled **Deterministic Demo** and show the plan, generated SQL, and evidence. |
 | **Generic deterministic Plan Builder** | On any active dataset, build a small validated plan from its actual schema — count, scalar aggregates, grouping, date buckets, and a typed filter — and run it through the same `/analysis` endpoint with no AI provider. |
 | **AI analyst (optional)** | With `DATAPILOT_AI_ENABLED=true` and a provider key, plain-language questions go through plan → validation → deterministic execution → claim-validated explanation. |
+| **Contextual follow-ups** | Bounded, dataset-scoped conversation turns let follow-up questions refer to earlier questions on the same dataset. Every new plan is re-validated; switching datasets or versions starts fresh, and context can be cleared without touching History. |
 | **Data Explorer** | Column schema with analysis kinds and a bounded preview of the stored snapshot. |
 | **Data quality** | Missing values, duplicates, numeric summaries, categorical top values, interquartile outliers, and a bounded correlation matrix — all from one profiling pass. |
 | **Preparation & versioning** | Seven declarative operations, preview-first, explicit confirmation before Apply, idempotent operation IDs, copy-on-write immutable versions, and version history. |
@@ -162,6 +163,12 @@ stop working.
   dataset, executes it deterministically, and renders an explanation whose
   claims are checked against the computed result. Provider failure degrades to
   a truthful deterministic explanation, labelled as such.
+- **Conversation context** is bounded per exact dataset id (TTL, turns, bytes,
+  message size, and conversation count). Follow-up questions include prior
+  user questions and a small deterministic assistant summary; old plans are
+  never re-executed and every new plan is validated against the current
+  dataset. Derived dataset versions start with empty context. Clearing context
+  never deletes datasets or session History.
 - Deterministic demo runs are not written to session History; History records
   answered AI analyses only.
 
@@ -225,6 +232,8 @@ failure modes, and invariants.
 | `POST` | `/datasets/{id}/analysis` | Run one explicit deterministic analysis plan |
 | `POST` | `/datasets/{id}/plan` | Ask a question; returns a validated plan (AI only, never executes) |
 | `POST` | `/datasets/{id}/ask` | Plan, execute, and explain a question (AI only) |
+| `GET` | `/datasets/{id}/conversation` | Read the bounded conversation context for this dataset |
+| `DELETE` | `/datasets/{id}/conversation` | Clear conversation context (datasets and History untouched) |
 | `DELETE` | `/datasets/{id}` | Delete the session immediately |
 
 Export returns the canonical stored file when it already matches the requested
@@ -360,7 +369,12 @@ Copy `.env.example` to `.env` only if you need overrides. Important variables:
 | `OPENAI_API_KEY` | empty | Provider credential (never logged; masked in serialization) |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible provider base URL |
 | `DATAPILOT_AI_MODEL` | `gpt-4o-mini` | Model name |
-| `DATAPILOT_AI_SHARE_AGGREGATE_RESULTS` | `true` | Share bounded computed result rows with the explanation model |
+| `DATAPILOT_AI_SHARE_AGGREGATE_RESULTS` | `true` | Share bounded computed result rows with the explanation model and bounded assistant summaries; when `false`, conversation context contains no result rows or counts |
+| `DATAPILOT_AI_CONTEXT_TTL_SECONDS` | `1800` | Conversation context lifetime (sliding on each completed turn) |
+| `DATAPILOT_AI_CONTEXT_MAX_TURNS` | `6` | Maximum prior turns retained per dataset |
+| `DATAPILOT_AI_CONTEXT_MAX_BYTES` | `8192` | Maximum serialized conversation context bytes sent to the planner |
+| `DATAPILOT_AI_CONTEXT_MAX_MESSAGE_CHARS` | `500` | Maximum stored question/assistant message characters |
+| `DATAPILOT_AI_CONTEXT_MAX_CONVERSATIONS` | `50` | Maximum in-memory dataset conversations before oldest eviction |
 | `DATAPILOT_API_BASE_URL` | `http://127.0.0.1:8000` | Frontend → backend URL (frontend process only) |
 | `DATAPILOT_DATASET_SESSION_TTL_SECONDS` | `3600` | Session lifetime |
 | `DATAPILOT_MAX_UPLOAD_SIZE_BYTES` | `10485760` | Maximum upload size |
@@ -401,8 +415,10 @@ journey test (`tests/test_e2e_demo_journey.py`).
   demo runs are not recorded there.
 - **Single Uvicorn worker.** Process-local locks and counters do not coordinate
   across workers.
-- **No follow-up questions, multi-step analysis, forecasting, or automatic
-  insight discovery.** One question maps to one plan.
+- **Follow-ups are bounded and session-memory only.** Conversation context is
+  per exact dataset id, kept in backend process memory with TTL/turn/byte
+  limits, and never inherited by derived versions. No forecasting, automatic
+  insight discovery, or AI data-preparation Apply exists yet.
 - **No committed screenshots yet** (see [Screenshots](#screenshots)).
 - **Docker image build was not exercised in the authoring environment** (no
   Docker daemon); `docker-compose.yml` is syntax-validated and CI runs the test
