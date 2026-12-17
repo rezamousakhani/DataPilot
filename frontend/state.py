@@ -98,6 +98,8 @@ INSIGHT_NARRATIVE = f"{STATE_PREFIX}insight_narrative"
 PLAN_BUILDER_RESULT = f"{STATE_PREFIX}plan_builder_result"
 #: The last prepared dataset download, tagged with its dataset and format.
 DATASET_EXPORT = f"{STATE_PREFIX}dataset_export"
+#: The last generated PDF report, tagged with its dataset id.
+REPORT = f"{STATE_PREFIX}report"
 #: Which snapshot format the Dataset page offers. A widget key, so it stays
 #: out of ``ACTIVE_DATASET_KEYS`` like the other widget keys above.
 EXPORT_FORMAT = f"{STATE_PREFIX}export_format"
@@ -141,6 +143,7 @@ DEFAULTS: dict[str, Any] = {
     INSIGHT_NARRATIVE: None,
     PLAN_BUILDER_RESULT: None,
     DATASET_EXPORT: None,
+    REPORT: None,
     EXPORT_FORMAT: "csv",
 }
 
@@ -177,6 +180,7 @@ ACTIVE_DATASET_KEYS: tuple[str, ...] = (
     INSIGHT_NARRATIVE,
     PLAN_BUILDER_RESULT,
     DATASET_EXPORT,
+    REPORT,
 )
 
 

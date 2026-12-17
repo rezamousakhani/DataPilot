@@ -25,7 +25,9 @@ from datapilot.api.routes.analysis import router as analysis_router
 from datapilot.api.routes.datasets import router as datasets_router
 from datapilot.api.routes.insights import router as insights_router
 from datapilot.api.routes.preparations import router as preparations_router
+from datapilot.api.routes.reports import router as reports_router
 from datapilot.core.errors import DataPilotError
+from datapilot.reports import ReportComposer, ReportRenderer
 from datapilot.core.logging import configure_logging
 from datapilot.core.settings import Settings, get_settings
 from datapilot.data.session_store import DatasetSessionStore
@@ -206,6 +208,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 _app.state.insight_narrative_service = InsightNarrativeService(
                     current, provider, slots=slots
                 )
+                _app.state.report_composer = ReportComposer(
+                    current,
+                    analysis_engine,
+                    narrative_service=_app.state.insight_narrative_service,
+                )
             except Exception:
                 _close_provider()
                 logger.error("AI planning provider could not be initialized.")
@@ -217,6 +224,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _app.state.explanation_service = None
             _app.state.preparation_planning_service = None
             _app.state.insight_narrative_service = None
+            _app.state.report_composer = ReportComposer(
+                current, analysis_engine, narrative_service=None
+            )
 
         try:
             try:
@@ -263,6 +273,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.explanation_service = None
     app.state.preparation_planning_service = None
     app.state.insight_narrative_service = None
+    app.state.report_composer = None
+    app.state.report_renderer = ReportRenderer()
 
     @app.exception_handler(RequestValidationError)
     async def handle_request_validation_error(
@@ -300,6 +312,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(analysis_router)
     app.include_router(ai_router)
     app.include_router(insights_router)
+    app.include_router(reports_router)
     return app
 
 

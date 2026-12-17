@@ -164,6 +164,7 @@ def test_every_registered_page_has_a_unique_url_path(
         "Explorer",
         "Prepare",
         "Insights",
+        "Reports",
         "Analyst",
         "History",
     ]

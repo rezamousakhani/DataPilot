@@ -123,6 +123,7 @@ def _render_workspace() -> None:
             "prepare", label="Review quality and prepare", icon="🧹"
         )
         navigation.page_link("insights", label="View automatic insights", icon="💡")
+        navigation.page_link("reports", label="Generate a PDF report", icon="📄")
         navigation.page_link("analyst", label="Open the Analyst", icon="💬")
     else:
         st.info(

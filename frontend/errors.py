@@ -118,6 +118,10 @@ _CODE_MESSAGES: Final[dict[str, str]] = {
     "ai_planning_error": (
         "The backend could not prepare the analysis. Try again."
     ),
+    # Report generation (``POST /datasets/{id}/reports/pdf``).
+    "report_generation_failed": (
+        "The report could not be generated. Try again with fewer sections."
+    ),
     # Preparation codes (``/preparations/preview`` and ``/preparations/apply``).
     "invalid_preparation_plan": (
         "That preparation step does not fit this dataset. It may use a column "

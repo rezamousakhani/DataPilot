@@ -1759,6 +1759,34 @@ class DatasetDownload:
     data: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class ReportDownload:
+    """One generated PDF report and the safe metadata returned with it."""
+
+    dataset_id: str
+    filename: str
+    media_type: str
+    data: bytes
+    content_length: int
+    page_count: int | None = None
+    sections: tuple[str, ...] = ()
+
+
+REPORT_SECTION_KEYS = frozenset(
+    {
+        "cover",
+        "executive_summary",
+        "dataset",
+        "data_quality",
+        "descriptive_metrics",
+        "analyses",
+        "insights",
+        "narrative",
+        "methodology",
+    }
+)
+
+
 _EXPORT_FORMATS = frozenset({"csv", "xlsx"})
 _EXPORT_MEDIA_TYPES = {
     "csv": "text/csv",
@@ -2145,6 +2173,83 @@ class ApiClient:
             ),
             media_type=media_type,
             data=data,
+        )
+
+    def generate_report_pdf(
+        self,
+        dataset_id: str,
+        payload: Mapping[str, Any],
+    ) -> ReportDownload:
+        """Generate one PDF report from a strict backend report request.
+
+        Only declarative report options and optional analysis plans are sent.
+        The backend composes and renders the report; the client validates the
+        binary response shape and reduces its headers to safe metadata.
+        """
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        if not isinstance(payload, Mapping) or not payload:
+            raise ValueError("payload must be a non-empty mapping")
+        response = self._send(
+            "POST",
+            f"/datasets/{quote(dataset_id, safe='')}/reports/pdf",
+            json=dict(payload),
+        )
+        self._require_success(response)
+        media_type = (
+            (response.headers.get("content-type") or "").split(";", 1)[0]
+            .strip()
+            .lower()
+        )
+        if media_type != "application/pdf":
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="report response is not a PDF"
+            )
+        data = response.content
+        if not data:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="report response is empty"
+            )
+        if len(data) > MAX_DOWNLOAD_BYTES:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="report response is too large"
+            )
+        declared = response.headers.get("content-length")
+        if declared is not None:
+            try:
+                expected = int(declared)
+            except ValueError:
+                expected = -1
+            if expected != len(data):
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE,
+                    detail="report length does not match the response",
+                )
+
+        raw_pages = response.headers.get("x-report-pages")
+        try:
+            page_count = int(raw_pages) if raw_pages is not None else None
+        except ValueError:
+            page_count = None
+        if page_count is not None and page_count < 1:
+            page_count = None
+        raw_sections = response.headers.get("x-report-sections") or ""
+        sections = tuple(
+            part
+            for part in raw_sections.split(",")
+            if part in REPORT_SECTION_KEYS
+        )
+        return ReportDownload(
+            dataset_id=dataset_id,
+            filename=_download_filename(
+                response.headers.get("content-disposition"), "pdf"
+            ),
+            media_type=media_type,
+            data=data,
+            content_length=len(data),
+            page_count=page_count,
+            sections=sections,
         )
 
     def get_preview(

@@ -22,6 +22,7 @@ PAGE_KEYS: tuple[str, ...] = (
     "explorer",
     "prepare",
     "insights",
+    "reports",
     "analyst",
     "history",
 )

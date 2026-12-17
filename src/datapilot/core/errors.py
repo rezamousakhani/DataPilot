@@ -127,6 +127,13 @@ class PreparationConflictError(PreparationError):
     status_code = 409
 
 
+
+class ReportGenerationError(DataPilotError):
+    """Raised when a report cannot be composed or rendered safely."""
+
+    code = "report_generation_failed"
+    status_code = 500
+
 class AIError(DataPilotError):
     """Base error for expected AI-layer failures."""
 

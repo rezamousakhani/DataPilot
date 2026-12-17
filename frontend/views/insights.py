@@ -285,4 +285,5 @@ def render() -> None:
         st.divider()
         navigation.page_link("explorer", label="Inspect the data", icon="🔍")
         navigation.page_link("prepare", label="Review quality and prepare", icon="🧹")
+        navigation.page_link("reports", label="Generate a PDF report", icon="📄")
         navigation.page_link("analyst", label="Ask a follow-up in the Analyst", icon="💬")

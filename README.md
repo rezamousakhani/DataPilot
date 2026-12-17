@@ -26,6 +26,7 @@ and talks to the backend over HTTP.
 | **AI analyst (optional)** | With `DATAPILOT_AI_ENABLED=true` and a provider key, plain-language questions go through plan → validation → deterministic execution → claim-validated explanation. |
 | **Contextual follow-ups** | Bounded, dataset-scoped conversation turns let follow-up questions refer to earlier questions on the same dataset. Every new plan is re-validated; switching datasets or versions starts fresh, and context can be cleared without touching History. |
 | **Automatic insights** | A deterministic insights engine discovers data-quality issues, statistical patterns, correlations, outliers, time trends, and business findings with traceable evidence. Optional AI narrative explains verified insights without inventing metrics. |
+| **Professional PDF reports** | A backend ReportModel and ReportLab renderer produce a bounded, evidence-backed business analytics report in memory, with optional AI narrative and no raw-cell dumps. |
 | **Data Explorer** | Column schema with analysis kinds and a bounded preview of the stored snapshot. |
 | **Data quality** | Missing values, duplicates, numeric summaries, categorical top values, interquartile outliers, and a bounded correlation matrix — all from one profiling pass. |
 | **Preparation & versioning** | Seven declarative operations with optional AI proposals, editable plans, preview-first Apply, idempotent operation IDs, copy-on-write immutable versions, and version history. |
@@ -236,6 +237,7 @@ failure modes, and invariants.
 | `POST` | `/datasets/{id}/ask` | Plan, execute, and explain a question (AI only) |
 | `GET` | `/datasets/{id}/insights` | Deterministic, bounded, evidence-backed automatic insights |
 | `POST` | `/datasets/{id}/insights/narrative` | Optional AI narrative over verified insights (AI only) |
+| `POST` | `/datasets/{id}/reports/pdf` | Compose and download a bounded PDF analytics report |
 | `GET` | `/datasets/{id}/conversation` | Read the bounded conversation context for this dataset |
 | `DELETE` | `/datasets/{id}/conversation` | Clear conversation context (datasets and History untouched) |
 | `DELETE` | `/datasets/{id}` | Delete the session immediately |
@@ -387,6 +389,7 @@ Copy `.env.example` to `.env` only if you need overrides. Important variables:
 | `DATAPILOT_AI_CONTEXT_MAX_MESSAGE_CHARS` | `500` | Maximum stored question/assistant message characters |
 | `DATAPILOT_AI_CONTEXT_MAX_CONVERSATIONS` | `50` | Maximum in-memory dataset conversations before oldest eviction |
 | `DATAPILOT_AI_INSIGHT_NARRATIVE_BYTES` | `8192` | Maximum serialized verified-insight payload sent to the AI narrative model |
+| Report PDF size | 8 MiB | Hard in-memory ceiling for one rendered PDF report |
 | `DATAPILOT_INSIGHTS_MAX_INSIGHTS` | `20` | Maximum returned insights after deterministic ranking |
 | `DATAPILOT_INSIGHTS_MAX_COLUMNS` | `50` | Maximum columns scanned for per-column and group findings |
 | `DATAPILOT_INSIGHTS_MAX_CORRELATION_COLUMNS` | `15` | Maximum numeric columns passed to correlation before the matrix is computed |
