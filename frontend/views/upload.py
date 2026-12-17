@@ -16,6 +16,7 @@ from typing import Any
 import streamlit as st
 
 from frontend import navigation
+from frontend import sample_guidance as sample_guidance_module
 from frontend import samples as samples_module
 from frontend import state as state_module
 from frontend.api_client import (
@@ -55,15 +56,26 @@ def load_sample(
 ) -> DatasetMetadata:
     """Upload one curated sample through the normal upload path and activate it.
 
-    The sample is tagged with the dataset id the backend returned, so the
-    Analyst can offer its guided questions for exactly this dataset and a
-    derived version (which gets a new id) is never treated as the sample.
+    The sample is tagged with the dataset id the backend returned and recorded
+    in verified lineage. Its guided plans are validated against the actual
+    upload before any question is exposed, so Analyst only offers plans that
+    fit this dataset.
     """
 
     metadata = upload_dataset(
         client, sample.filename, sample.content(), state=state
     )
-    state_module.set_active_sample(sample.sample_id, metadata.dataset_id, state)
+    state_module.set_sample_lineage(
+        metadata.dataset_id, sample.sample_id, state
+    )
+    guidance = sample_guidance_module.resolve(
+        client, metadata.dataset_id, sample.sample_id
+    )
+    state_module.set_sample_guidance(guidance.as_dict(), state)
+    if guidance.sample_id is None:
+        state_module.clear_active_sample(state)
+    else:
+        state_module.set_active_sample(sample.sample_id, metadata.dataset_id, state)
     return metadata
 
 
@@ -83,6 +95,7 @@ def delete_active_dataset(
     if not isinstance(dataset_id, str) or not dataset_id:
         raise ValueError("there is no active dataset")
     client.delete_dataset(dataset_id)
+    state_module.clear_sample_lineage(dataset_id, target)
     state_module.clear_active_dataset(target)
 
 

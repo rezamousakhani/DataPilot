@@ -6,6 +6,7 @@ tests exercise the same code path a user does and record the exact calls made.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from streamlit.testing.v1 import AppTest
 from frontend import prepare
 from frontend import state as state_module
 from frontend.api_client import (
+    AnalysisPlanValidation,
     CategoricalStatistics,
     ColumnQuality,
     CorrelationSummary,
@@ -230,6 +232,8 @@ class _FakeClient:
         self.versions_error: FrontendError | None = None
         self.apply_result = _apply_result(created=True)
         self.versions_result = _versions()
+        self.validation_results: list[bool] = []
+        self.validation_calls: list[tuple[str, dict[str, Any]]] = []
 
     def __enter__(self) -> "_FakeClient":
         return self
@@ -272,6 +276,14 @@ class _FakeClient:
         if self.versions_error is not None:
             raise self.versions_error
         return self.versions_result
+
+    def validate_analysis_plan(
+        self, dataset_id: str, plan: dict[str, Any]
+    ) -> AnalysisPlanValidation:
+        self.validation_calls.append((dataset_id, plan))
+        index = len(self.validation_calls) - 1
+        valid = self.validation_results[index] if index < len(self.validation_results) else True
+        return AnalysisPlanValidation(dataset_id=dataset_id, valid=valid)
 
 
 def _render(
@@ -1028,3 +1040,124 @@ def test_a_stale_version_choice_is_ignored(
 
     assert list(app.exception) == []
     assert _widget(app.selectbox, "dp.prepare_version_choice").value == DATASET_ID
+
+
+def _render_with_sample(
+    client: _FakeClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AppTest:
+    monkeypatch.setattr(view, "ApiClient", lambda: client)
+    client.versions_result = _versions(active=DATASET_ID, include_derived=True)
+    app = AppTest.from_string(SCRIPT)
+    app.session_state[state_module.DATASET_ID] = DATASET_ID
+    app.session_state[state_module.DATASET_METADATA] = _metadata()
+    state_module.set_sample_lineage(DATASET_ID, "retail_sales", app.session_state)
+    state_module.set_sample_lineage(DERIVED_ID, "retail_sales", app.session_state)
+    state_module.set_active_sample("retail_sales", DATASET_ID, app.session_state)
+    return app.run()
+
+
+def _open_derived(app: AppTest) -> AppTest:
+    _widget(app.selectbox, "dp.prepare_version_choice").set_value(DERIVED_ID).run()
+    return _button(app, "Open selected version").click().run()
+
+
+def test_opening_a_derived_version_keeps_valid_sample_guidance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    client.validation_results = [True] * 6
+    app = _open_derived(_render_with_sample(client, monkeypatch))
+
+    assert list(app.exception) == []
+    assert app.session_state[state_module.DATASET_ID] == DERIVED_ID
+    assert state_module.active_sample_id(DERIVED_ID, app.session_state) == "retail_sales"
+    guidance = state_module.sample_guidance(DERIVED_ID, app.session_state)
+    assert guidance is not None
+    assert len(guidance["question_texts"]) == 6
+    assert all(dataset_id == DERIVED_ID for dataset_id, _plan in client.validation_calls)
+
+
+def test_opening_a_derived_version_clears_invalid_sample_guidance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    client.validation_results = [False] * 6
+    app = _open_derived(_render_with_sample(client, monkeypatch))
+
+    assert list(app.exception) == []
+    assert app.session_state[state_module.DATASET_ID] == DERIVED_ID
+    assert state_module.active_sample_id(DERIVED_ID, app.session_state) is None
+    guidance = state_module.sample_guidance(DERIVED_ID, app.session_state)
+    assert guidance is not None
+    assert guidance["question_texts"] == []
+    assert "cleared" in (guidance["notice"] or "")
+
+
+def test_returning_to_original_restores_valid_sample_guidance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    client.validation_results = [False] * 6
+    app = _open_derived(_render_with_sample(client, monkeypatch))
+
+    app = _button(app, "Open the original dataset").click().run()
+
+    assert list(app.exception) == []
+    assert app.session_state[state_module.DATASET_ID] == DATASET_ID
+    assert state_module.active_sample_id(DATASET_ID, app.session_state) == "retail_sales"
+    guidance = state_module.sample_guidance(DATASET_ID, app.session_state)
+    assert guidance is not None
+    assert len(guidance["question_texts"]) == 6
+
+
+def test_apply_propagates_verified_sample_lineage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    monkeypatch.setattr(view, "ApiClient", lambda: client)
+    script = (
+        "from frontend.state import (\n"
+        "    initialize_state, set_active_dataset, set_sample_lineage,\n"
+        ")\n"
+        "initialize_state()\n"
+        f"set_active_dataset('{DATASET_ID}', None)\n"
+        f"set_sample_lineage('{DATASET_ID}', 'retail_sales')\n"
+        "from frontend.views import prepare\n"
+        f"prepare._run_apply('{DATASET_ID}', '{OPERATION_ID}', {{}})\n"
+    )
+
+    app = AppTest.from_string(script).run()
+
+    assert list(app.exception) == []
+    assert state_module.sample_id_for_lineage(DERIVED_ID, app.session_state) == (
+        "retail_sales"
+    )
+    assert state_module.sample_id_for_lineage(DATASET_ID, app.session_state) == (
+        "retail_sales"
+    )
+
+
+def test_sample_named_dataset_without_lineage_is_not_tagged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    client.versions_result = _versions(active=DATASET_ID, include_derived=True)
+    original_get_metadata = client.get_dataset_metadata
+
+    def sample_named_metadata(dataset_id: str):
+        return replace(original_get_metadata(dataset_id), filename="retail_sales.csv")
+
+    client.get_dataset_metadata = sample_named_metadata
+    monkeypatch.setattr(view, "ApiClient", lambda: client)
+    app = AppTest.from_string(SCRIPT)
+    app.session_state[state_module.DATASET_ID] = DATASET_ID
+    app.session_state[state_module.DATASET_METADATA] = _metadata()
+    app.run()
+
+    app = _open_derived(app)
+
+    assert list(app.exception) == []
+    assert state_module.active_sample_id(DERIVED_ID, app.session_state) is None
+    assert state_module.sample_guidance(DERIVED_ID, app.session_state) is None
+    assert client.validation_calls == []

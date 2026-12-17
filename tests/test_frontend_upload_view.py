@@ -100,6 +100,7 @@ def test_failed_upload_leaves_the_previous_dataset_active() -> None:
 
 def test_delete_clears_the_active_dataset_but_keeps_history() -> None:
     store = _seeded_state()
+    state_module.set_sample_lineage(DATASET_ID, "retail_sales", store)
     client = _FakeClient()
 
     upload.delete_active_dataset(client, state=store)
@@ -107,6 +108,7 @@ def test_delete_clears_the_active_dataset_but_keeps_history() -> None:
     assert client.deletes == [DATASET_ID]
     assert store[state_module.DATASET_ID] is None
     assert store[state_module.DATASET_METADATA] is None
+    assert state_module.sample_id_for_lineage(DATASET_ID, store) is None
     assert store[state_module.ANALYSIS_HISTORY] == [{"question": "how many rows?"}]
 
 

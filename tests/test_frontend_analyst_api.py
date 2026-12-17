@@ -10,6 +10,7 @@ on ``status`` — ``answered`` with ``plan``/``analysis``/``explanation``, or
 from __future__ import annotations
 
 import copy
+import json
 
 import httpx
 import pytest
@@ -582,5 +583,45 @@ def test_ask_rejects_a_malformed_analysis_date_grouping() -> None:
     with _client(handler) as client:
         with pytest.raises(FrontendError) as excinfo:
             client.ask_dataset(DATASET_ID, "q")
+
+    assert excinfo.value.kind is ErrorKind.INVALID_RESPONSE
+
+
+def test_validate_analysis_plan_posts_the_plan_and_parses_the_verdict() -> None:
+    captured: dict[str, object] = {}
+    plan = {"operation": "count_rows"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["path"] = request.url.path
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "dataset_id": DATASET_ID,
+                "valid": False,
+                "reason": "Column 'region' is string.",
+            },
+        )
+
+    with _client(handler) as client:
+        verdict = client.validate_analysis_plan(DATASET_ID, plan)
+
+    assert captured["path"] == f"/datasets/{DATASET_ID}/analysis/validate"
+    assert captured["body"] == plan
+    assert verdict.dataset_id == DATASET_ID
+    assert verdict.valid is False
+    assert verdict.reason == "Column 'region' is string."
+
+
+def test_validate_analysis_plan_rejects_a_mismatched_dataset() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"dataset_id": "b" * 32, "valid": True, "reason": None},
+        )
+
+    with _client(handler) as client:
+        with pytest.raises(FrontendError) as excinfo:
+            client.validate_analysis_plan(DATASET_ID, {"operation": "count_rows"})
 
     assert excinfo.value.kind is ErrorKind.INVALID_RESPONSE

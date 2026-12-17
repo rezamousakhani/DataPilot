@@ -13,7 +13,11 @@ from fastapi import APIRouter, Request
 from datapilot.analysis.engine import AnalysisEngine
 from datapilot.analysis.plan import AnalysisPlan
 from datapilot.analysis.results import AnalysisResult
+from datapilot.analysis.validation import validate_plan
+from datapilot.core.errors import InvalidAnalysisPlanError
+from datapilot.data.profiling import describe_columns
 from datapilot.data.session_store import DatasetSessionStore
+from datapilot.schemas.assistant import AnalysisPlanValidation
 
 router = APIRouter(prefix="/datasets", tags=["analysis"])
 
@@ -24,6 +28,29 @@ def _store(request: Request) -> DatasetSessionStore:
 
 def _engine(request: Request) -> AnalysisEngine:
     return request.app.state.analysis_engine
+
+
+@router.post(
+    "/{dataset_id}/analysis/validate",
+    response_model=AnalysisPlanValidation,
+)
+async def validate_dataset_plan(
+    request: Request,
+    dataset_id: str,
+    plan: AnalysisPlan,
+) -> AnalysisPlanValidation:
+    """Validate one plan against a stored dataset without executing it."""
+
+    frame = await asyncio.to_thread(_store(request).load_dataset, dataset_id)
+    try:
+        validate_plan(plan, describe_columns(frame))
+    except InvalidAnalysisPlanError as error:
+        return AnalysisPlanValidation(
+            dataset_id=dataset_id,
+            valid=False,
+            reason=error.message,
+        )
+    return AnalysisPlanValidation(dataset_id=dataset_id, valid=True)
 
 
 @router.post(

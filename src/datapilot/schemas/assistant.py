@@ -47,7 +47,23 @@ PlanEnvelope = Annotated[
 
 PlanEnvelopeAdapter = TypeAdapter(PlanEnvelope)
 
+
+class AnalysisPlanValidation(BaseModel):
+    """Read-only result of validating a plan against one stored dataset.
+
+    A malformed plan shape is still a 422; this contract describes only the
+    dataset-aware outcome for an otherwise well-formed plan.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_id: str
+    valid: bool
+    reason: str | None = None
+
+
 __all__ = [
+    "AnalysisPlanValidation",
     "PlanEnvelope",
     "PlanEnvelopeAdapter",
     "PlannedEnvelope",

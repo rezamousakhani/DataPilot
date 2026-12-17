@@ -14,6 +14,7 @@ from streamlit.testing.v1 import AppTest
 
 from frontend import state as state_module
 from frontend.api_client import (
+    AnalysisExecution,
     AskAnalysis,
     AskAnswer,
     AskExplanation,
@@ -22,6 +23,7 @@ from frontend.api_client import (
     DatasetColumnSchema,
     DatasetMetadata,
     DatasetSchema,
+    DeterministicAnalysis,
 )
 from frontend.errors import ErrorKind, FrontendError
 from frontend.views import analyst
@@ -81,6 +83,21 @@ def _answered(
     )
 
 
+def _deterministic() -> DeterministicAnalysis:
+    return DeterministicAnalysis(
+        dataset_id=DATASET_ID,
+        analysis=_answered().analysis,
+        execution=AnalysisExecution(
+            engine="duckdb",
+            duration_ms=1.0,
+            sql='SELECT COUNT(*) AS "row_count" FROM dataset',
+            parameter_count=0,
+            row_limit=100,
+            truncated=False,
+        ),
+    )
+
+
 class _FakeClient:
     def __init__(
         self,
@@ -88,12 +105,16 @@ class _FakeClient:
         answer: AskAnswer | None = None,
         error: FrontendError | None = None,
         schema_error: FrontendError | None = None,
+        analysis_error: FrontendError | None = None,
     ) -> None:
         self._answer = answer or _answered()
         self._error = error
         self._schema_error = schema_error
+        self._analysis_error = analysis_error
         self.questions: list[tuple[str, str]] = []
         self.schema_calls: list[str] = []
+        self.analysis_plans: list[tuple[str, dict[str, Any]]] = []
+        self.analysis_result = _deterministic()
         self.closed = 0
 
     def __enter__(self) -> "_FakeClient":
@@ -120,6 +141,12 @@ class _FakeClient:
                 DatasetColumnSchema(name="amount", kind="numeric"),
             ),
         )
+
+    def run_analysis(self, dataset_id: str, plan: dict[str, Any]) -> DeterministicAnalysis:
+        self.analysis_plans.append((dataset_id, plan))
+        if self._analysis_error is not None:
+            raise self._analysis_error
+        return self.analysis_result
 
 
 def _render(client: _FakeClient, monkeypatch: pytest.MonkeyPatch) -> AppTest:
@@ -183,7 +210,7 @@ def test_question_is_submitted_with_the_active_dataset(
 
     assert list(app.exception) == []
     assert client.questions == [(DATASET_ID, "how many rows?")]
-    assert client.closed == 1
+    assert client.closed >= 1
 
 
 def test_question_is_stripped_before_it_is_sent(
@@ -429,7 +456,7 @@ def test_client_is_closed_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     app = _with_dataset(AppTest.from_string(SCRIPT)).run()
     _ask(app, "q")
 
-    assert client.closed == 1
+    assert client.closed >= 1
 
 
 def test_a_failed_question_renders_no_result_table(
@@ -720,3 +747,100 @@ def test_history_survives_clearing_the_active_dataset(
 
     assert list(app.exception) == []
     assert len(app.session_state[state_module.ANALYSIS_HISTORY]) == 1
+
+
+def test_generic_plan_builder_runs_without_an_ai_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    monkeypatch.setattr(analyst, "ApiClient", lambda: client)
+
+    app = _with_dataset(AppTest.from_string(SCRIPT)).run()
+
+    assert list(app.exception) == []
+    assert "Deterministic Plan Builder" in [s.value for s in app.subheader]
+    run_button = next(
+        button for button in app.button if button.label == "Run deterministic plan"
+    )
+    run_button.click().run()
+
+    assert list(app.exception) == []
+    assert client.questions == []
+    assert client.analysis_plans == [(DATASET_ID, {"operation": "count_rows"})]
+    stored = app.session_state[state_module.PLAN_BUILDER_RESULT]
+    assert stored["dataset_id"] == DATASET_ID
+    assert "Deterministic demo result" in [s.value for s in app.subheader]
+
+
+def test_ai_question_clears_stale_plan_builder_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    monkeypatch.setattr(analyst, "ApiClient", lambda: client)
+
+    app = _with_dataset(AppTest.from_string(SCRIPT)).run()
+    app.session_state[state_module.PLAN_BUILDER_RESULT] = {
+        "dataset_id": DATASET_ID,
+        "plan": {"operation": "count_rows"},
+        "result": _deterministic(),
+    }
+
+    _ask(app, "how many rows?")
+
+    assert list(app.exception) == []
+    assert app.session_state[state_module.PLAN_BUILDER_RESULT] is None
+
+
+def _seed_stale_plan_builder_result(app: AppTest) -> None:
+    app.session_state[state_module.PLAN_BUILDER_RESULT] = {
+        "dataset_id": DATASET_ID,
+        "plan": {"operation": "count_rows"},
+        "result": _deterministic(),
+    }
+
+
+def _plan_builder_run_button(app: AppTest):
+    return next(
+        button for button in app.button if button.label == "Run deterministic plan"
+    )
+
+
+def test_failed_plan_builder_submission_clears_stale_result_locally(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    monkeypatch.setattr(analyst, "ApiClient", lambda: client)
+
+    def reject_plan(*_args: object, **_kwargs: object) -> None:
+        raise analyst.plan_builder_module.PlanBuilderError("bad test plan")
+
+    monkeypatch.setattr(analyst.plan_builder_module, "build_plan", reject_plan)
+    app = _with_dataset(AppTest.from_string(SCRIPT)).run()
+    _seed_stale_plan_builder_result(app)
+
+    _plan_builder_run_button(app).click().run()
+
+    assert list(app.exception) == []
+    assert any("bad test plan" in item.value for item in app.error)
+    assert app.session_state[state_module.PLAN_BUILDER_RESULT] is None
+    assert "Deterministic demo result" not in [s.value for s in app.subheader]
+
+
+def test_failed_plan_builder_submission_clears_stale_result_on_api_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient(
+        analysis_error=FrontendError(ErrorKind.UNAVAILABLE)
+    )
+    monkeypatch.setattr(analyst, "ApiClient", lambda: client)
+
+    app = _with_dataset(AppTest.from_string(SCRIPT)).run()
+    _seed_stale_plan_builder_result(app)
+
+    _plan_builder_run_button(app).click().run()
+
+    assert list(app.exception) == []
+    assert len(app.error) >= 1
+    assert client.analysis_plans == [(DATASET_ID, {"operation": "count_rows"})]
+    assert app.session_state[state_module.PLAN_BUILDER_RESULT] is None
+    assert "Deterministic demo result" not in [s.value for s in app.subheader]

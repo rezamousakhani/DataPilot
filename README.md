@@ -22,6 +22,7 @@ and talks to the backend over HTTP.
 | --- | --- |
 | **Sample datasets & guided questions** | Three synthetic datasets (Retail Sales, E-commerce Customers, Support Operations) load through the normal upload API. Each ships with questions that run as deterministic demos or as AI questions. |
 | **Deterministic demo without an AI key** | Guided questions execute fixed, validated plans through `POST /datasets/{id}/analysis`. Results are labelled **Deterministic Demo** and show the plan, generated SQL, and evidence. |
+| **Generic deterministic Plan Builder** | On any active dataset, build a small validated plan from its actual schema — count, scalar aggregates, grouping, date buckets, and a typed filter — and run it through the same `/analysis` endpoint with no AI provider. |
 | **AI analyst (optional)** | With `DATAPILOT_AI_ENABLED=true` and a provider key, plain-language questions go through plan → validation → deterministic execution → claim-validated explanation. |
 | **Data Explorer** | Column schema with analysis kinds and a bounded preview of the stored snapshot. |
 | **Data quality** | Missing values, duplicates, numeric summaries, categorical top values, interquartile outliers, and a bounded correlation matrix — all from one profiling pass. |
@@ -111,8 +112,10 @@ persistent volume for a demo.
    dataset is untouched; a new version is created.
 5. In **Version history**, click **Open this version** (or **Open the original
    dataset** to go back). The active version is now
-   `retail_sales-prepared.csv` with 180 rows.
-6. **Analyst** — the sample's **Example questions** appear below the question
+   `retail_sales-prepared.csv` with 180 rows. The backend re-validates the
+   sample's guided plans against this version, so compatible questions stay
+   available and incompatible ones are hidden with a clear notice.
+6. **Analyst** — the compatible **Example questions** appear below the question
    box. Select *"What is the total sales amount by region?"* and click **Run
    deterministic demo**. You get a labelled deterministic result, a bar chart,
    a CSV download, and an inspectable plan and SQL statement.
@@ -134,8 +137,14 @@ documented columns, data-quality issues, and six guided questions:
 | **Support Operations** | 162 | Average resolution time by team; top 3 teams by tickets; monthly ticket volume; High-priority satisfaction; reopened tickets; missing-value report | 2 duplicate rows, open-ticket gaps, long-running escalations |
 
 Every question has a fixed analysis plan that uses only the existing analysis
-vocabulary. `tests/test_samples.py` uploads each sample and executes every plan
-against the real backend, so a question cannot silently stop working.
+vocabulary. Loading a sample attempts to validate all six plans against the
+actual upload through `POST /datasets/{id}/analysis/validate`; backend failures
+leave those plans unchecked and unavailable for execution. Valid plans remain
+available when other plans are unchecked, and the sample tag is cleared only
+when no valid guided plans remain. Preparation versions are revalidated before
+their guidance is shown. `tests/test_samples.py` uploads each sample and
+executes every plan against the real backend, so a question cannot silently
+stop working.
 
 ## Deterministic demo vs AI analyst
 
@@ -143,6 +152,11 @@ against the real backend, so a question cannot silently stop working.
   `POST /datasets/{id}/analysis`. It needs no model or credentials, is labelled
   "Deterministic Demo", and shows the exact plan, generated SQL, evidence, and
   limitations. It never fabricates an AI explanation.
+- **Deterministic Plan Builder** works on any active dataset, including your
+  own uploads. It offers a practical subset of the existing analysis vocabulary
+  chosen from the backend schema, sends the plan to the same `/analysis`
+  endpoint, and reuses the same result, evidence, chart, and CSV surfaces. It
+  never writes SQL or executes user-provided code.
 - **AI Analyst** sends the question to `POST /datasets/{id}/ask`. The backend
   asks the configured model for a structured plan, validates it against the
   dataset, executes it deterministically, and renders an explanation whose
@@ -205,6 +219,7 @@ failure modes, and invariants.
 | `POST` | `/datasets/{id}/preparations/preview?limit=20` | Preview a preparation plan (read-only) |
 | `POST` | `/datasets/{id}/preparations/apply` | Store a plan as a new version (idempotent) |
 | `GET` | `/datasets/{id}/versions` | Ancestor version chain, oldest first |
+| `POST` | `/datasets/{id}/analysis/validate` | Validate a plan against a dataset without executing it |
 | `POST` | `/datasets/{id}/analysis` | Run one explicit deterministic analysis plan |
 | `POST` | `/datasets/{id}/plan` | Ask a question; returns a validated plan (AI only, never executes) |
 | `POST` | `/datasets/{id}/ask` | Plan, execute, and explain a question (AI only) |
@@ -381,6 +396,8 @@ frontend/
   streamlit_app.py  navigation entry point
   api_client.py     HTTP contracts, strict response parsing
   samples.py        curated sample definitions and guided plans
+  sample_guidance.py backend-validated guidance for derived versions
+  plan_builder.py   pure deterministic plan payload builder
   export.py         safe CSV and filename helpers
   navigation.py     native cross-page links
   results.py        result layout, deterministic demo rendering, CSV download

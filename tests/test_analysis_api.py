@@ -235,3 +235,48 @@ def test_supported_operations_are_reachable_over_http(
 
         assert response.status_code == 200
         assert response.json()["operation"] == payload["operation"]
+
+
+def test_analysis_validation_accepts_a_compatible_plan(tmp_path: Path) -> None:
+    with _client(tmp_path) as client:
+        dataset_id = _upload(client)
+
+        response = client.post(
+            f"/datasets/{dataset_id}/analysis/validate",
+            json={"operation": "sum", "column": "amount"},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "dataset_id": dataset_id,
+            "valid": True,
+            "reason": None,
+        }
+
+
+def test_analysis_validation_rejects_an_incompatible_plan(tmp_path: Path) -> None:
+    with _client(tmp_path) as client:
+        dataset_id = _upload(client)
+
+        response = client.post(
+            f"/datasets/{dataset_id}/analysis/validate",
+            json={"operation": "sum", "column": "region"},
+        )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["dataset_id"] == dataset_id
+        assert body["valid"] is False
+        assert "numeric" in body["reason"]
+
+
+def test_analysis_validation_rejects_malformed_plan_shape(tmp_path: Path) -> None:
+    with _client(tmp_path) as client:
+        dataset_id = _upload(client)
+
+        response = client.post(
+            f"/datasets/{dataset_id}/analysis/validate",
+            json={"operation": "sum"},
+        )
+
+        assert response.status_code == 422

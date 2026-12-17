@@ -1361,6 +1361,28 @@ class DeterministicAnalysis:
 
 
 @dataclass(frozen=True, slots=True)
+class AnalysisPlanValidation:
+    """The backend's dataset-aware verdict on one analysis plan."""
+
+    dataset_id: str
+    valid: bool
+    reason: str | None = None
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "AnalysisPlanValidation":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="analysis validation payload is not an object",
+            )
+        return cls(
+            dataset_id=_required_text(payload, "dataset_id"),
+            valid=_required_bool(payload, "valid"),
+            reason=_optional_text(payload, "reason"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class DatasetDownload:
     """One downloaded dataset snapshot, as returned by the export endpoint."""
 
@@ -1625,6 +1647,31 @@ class ApiClient:
                 detail="analysis dataset id does not match the request",
             )
         return result
+
+    def validate_analysis_plan(
+        self,
+        dataset_id: str,
+        plan: Mapping[str, Any],
+    ) -> AnalysisPlanValidation:
+        """Validate a plan against a dataset without executing it."""
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        if not isinstance(plan, Mapping) or not plan:
+            raise ValueError("plan must be a non-empty mapping")
+
+        payload = self._request_json(
+            "POST",
+            f"/datasets/{quote(dataset_id, safe='')}/analysis/validate",
+            json=dict(plan),
+        )
+        validation = AnalysisPlanValidation.from_payload(payload)
+        if validation.dataset_id != dataset_id:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="analysis validation dataset id does not match the request",
+            )
+        return validation
 
     def download_dataset(
         self,

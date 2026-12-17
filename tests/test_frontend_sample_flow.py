@@ -12,10 +12,12 @@ from typing import Any
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from frontend import sample_guidance as sample_guidance_module
 from frontend import samples as samples_module
 from frontend import state as state_module
 from frontend.api_client import (
     AnalysisExecution,
+    AnalysisPlanValidation,
     AskAnalysis,
     AskAnswer,
     AskExplanation,
@@ -133,8 +135,20 @@ def _button(app: AppTest, label: str):
 
 
 def _seed_sample(app: AppTest, sample_id: str = "retail_sales") -> AppTest:
+    sample = samples_module.get_sample(sample_id)
+    assert sample is not None
     state_module.set_active_dataset(DATASET_ID, _metadata(), app.session_state)
-    state_module.set_active_sample(sample_id, DATASET_ID, app.session_state)
+    state_module.set_sample_lineage(DATASET_ID, sample.sample_id, app.session_state)
+    state_module.set_active_sample(sample.sample_id, DATASET_ID, app.session_state)
+    state_module.set_sample_guidance(
+        sample_guidance_module.SampleGuidance(
+            dataset_id=DATASET_ID,
+            sample_id=sample.sample_id,
+            question_texts=tuple(item.text for item in sample.questions),
+            total_questions=len(sample.questions),
+        ).as_dict(),
+        app.session_state,
+    )
     return app
 
 
@@ -150,12 +164,15 @@ class _UploadClient:
         upload_error: FrontendError | None = None,
         download: DatasetDownload | None = None,
         download_error: FrontendError | None = None,
+        validation_valid: bool = True,
     ) -> None:
         self._upload_error = upload_error
         self._download = download
         self._download_error = download_error
+        self._validation_valid = validation_valid
         self.uploads: list[tuple[str, bytes]] = []
         self.downloads: list[tuple[str, str]] = []
+        self.validations: list[tuple[str, dict[str, Any]]] = []
         self.closed = 0
 
     def __enter__(self) -> "_UploadClient":
@@ -178,6 +195,14 @@ class _UploadClient:
             raise self._download_error
         assert self._download is not None
         return self._download
+
+    def validate_analysis_plan(
+        self, dataset_id: str, plan: dict[str, Any]
+    ) -> AnalysisPlanValidation:
+        self.validations.append((dataset_id, plan))
+        return AnalysisPlanValidation(
+            dataset_id=dataset_id, valid=self._validation_valid
+        )
 
 
 def test_sample_section_lists_all_three_samples() -> None:
@@ -217,6 +242,57 @@ def test_loading_a_sample_uses_the_normal_upload_path(
     assert loaded.disabled is True
     # The already-loaded sample cannot be submitted a second time.
     assert len([b for b in app.button if b.label == "Load Retail Sales"]) == 0
+
+
+def test_sample_load_validates_all_plans_and_caches_guidance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _UploadClient()
+    monkeypatch.setattr(upload, "ApiClient", lambda: client)
+    sample = samples_module.get_sample("retail_sales")
+    assert sample is not None
+
+    app = AppTest.from_string(UPLOAD_SCRIPT).run()
+    _button(app, "Load Retail Sales").click().run()
+
+    assert [dataset_id for dataset_id, _plan in client.validations] == [
+        DATASET_ID
+    ] * len(sample.questions)
+    guidance = state_module.sample_guidance(DATASET_ID, app.session_state)
+    assert guidance is not None
+    assert guidance["sample_id"] == sample.sample_id
+    assert guidance["question_texts"] == [
+        question.text for question in sample.questions
+    ]
+    assert state_module.sample_id_for_lineage(DATASET_ID, app.session_state) == (
+        sample.sample_id
+    )
+
+    app.run()
+
+    # Rerenders reuse the cached guidance; they do not revalidate every plan.
+    assert len(client.validations) == len(sample.questions)
+
+
+def test_sample_load_validation_failure_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _UploadClient(validation_valid=False)
+    monkeypatch.setattr(upload, "ApiClient", lambda: client)
+
+    app = AppTest.from_string(UPLOAD_SCRIPT).run()
+    _button(app, "Load Retail Sales").click().run()
+
+    assert list(app.exception) == []
+    assert app.session_state[state_module.ACTIVE_SAMPLE] is None
+    guidance = state_module.sample_guidance(DATASET_ID, app.session_state)
+    assert guidance is not None
+    assert guidance["sample_id"] is None
+    assert guidance["question_texts"] == []
+    assert "cleared" in (guidance["notice"] or "")
+    assert state_module.sample_id_for_lineage(DATASET_ID, app.session_state) == (
+        "retail_sales"
+    )
 
 
 def test_sample_load_failure_is_reported_and_leaves_no_active_dataset(
@@ -495,6 +571,24 @@ def test_deterministic_demo_runs_the_selected_plan_and_is_labelled(
     assert app.session_state[state_module.LAST_ANSWER] is None
 
 
+def test_curated_demo_clears_stale_plan_builder_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _AnalystClient()
+    app = _sample_app(monkeypatch, client)
+    app.session_state[state_module.PLAN_BUILDER_RESULT] = {
+        "dataset_id": DATASET_ID,
+        "plan": {"operation": "count_rows"},
+        "result": None,
+    }
+
+    _button(app, "Run deterministic demo").click().run()
+
+    assert list(app.exception) == []
+    assert client.runs
+    assert app.session_state[state_module.PLAN_BUILDER_RESULT] is None
+
+
 def test_deterministic_demo_failure_is_reported_safely(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -597,4 +691,4 @@ def test_non_sample_datasets_do_not_show_example_questions(
 
     assert list(app.exception) == []
     assert "Example questions" not in [s.value for s in app.subheader]
-    assert len(app.selectbox) == 0
+    assert "Guided question" not in [selectbox.label for selectbox in app.selectbox]

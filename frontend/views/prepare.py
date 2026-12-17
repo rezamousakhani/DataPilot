@@ -19,6 +19,7 @@ import streamlit as st
 
 from frontend import navigation
 from frontend import prepare
+from frontend import sample_guidance as sample_guidance_module
 from frontend import state as state_module
 from frontend.api_client import (
     PREVIEW_DEFAULT_LIMIT,
@@ -776,15 +777,15 @@ def _render_result(result: PreparationApplyResult) -> None:
     )
 
     if st.button("Open this version", key=f"{state_module.STATE_PREFIX}open_version"):
-        try:
-            with ApiClient() as client:
-                metadata = client.get_dataset_metadata(result.dataset_id)
-        except FrontendError as error:
-            st.error(describe_api_error(error))
-        else:
-            state_module.set_active_dataset(metadata.dataset_id, metadata)
-            _reset_preparation()
-            st.rerun()
+        _open_version(result.dataset_id)
+
+
+def _propagate_sample_lineage(parent_id: str, derived_id: str) -> None:
+    """Carry verified sample identity from a parent to its derived version."""
+
+    sample_id = state_module.sample_id_for_lineage(parent_id)
+    if sample_id is not None:
+        state_module.set_sample_lineage(derived_id, sample_id)
 
 
 def _run_apply(dataset_id: str, operation_id: str, plan: dict[str, Any]) -> None:
@@ -804,6 +805,7 @@ def _run_apply(dataset_id: str, operation_id: str, plan: dict[str, Any]) -> None
         st.session_state[state_module.PREPARE_ERROR] = describe_api_error(error)
         return
 
+    _propagate_sample_lineage(result.parent_dataset_id, result.dataset_id)
     st.session_state[state_module.PREPARE_STATUS] = _STATUS_APPLIED
     st.session_state[state_module.PREPARE_ERROR] = None
     st.session_state[state_module.PREPARE_RESULT] = result
@@ -1011,13 +1013,23 @@ def _open_version(target_id: str) -> None:
     """Activate one version after loading *its own* metadata.
 
     The active dataset is only replaced after the metadata request succeeds, so
-    a failure leaves the current selection untouched.
+    a failure leaves the current selection untouched. Verified sample lineage,
+    never a filename, decides whether guidance is re-resolved; only plans the
+    backend validates against that version remain visible.
     """
 
+    # Verified lineage, not the active tag or filename, decides whether this
+    # dataset belongs to a curated sample family.
+    sample_id = state_module.sample_id_for_lineage(target_id)
     try:
         with st.spinner("Opening the selected version..."):
             with ApiClient() as client:
                 metadata = client.get_dataset_metadata(target_id)
+                guidance = (
+                    sample_guidance_module.resolve(client, target_id, sample_id)
+                    if sample_id is not None
+                    else None
+                )
     except FrontendError as error:
         st.error(describe_api_error(error))
         st.caption("The active dataset was not changed.")
@@ -1025,6 +1037,10 @@ def _open_version(target_id: str) -> None:
 
     state_module.set_active_dataset(metadata.dataset_id, metadata)
     _reset_preparation()
+    if guidance is not None:
+        state_module.set_sample_guidance(guidance.as_dict())
+        if guidance.sample_id is not None:
+            state_module.set_active_sample(guidance.sample_id, metadata.dataset_id)
     st.rerun()
 
 

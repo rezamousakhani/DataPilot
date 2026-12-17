@@ -69,6 +69,31 @@ def test_sample_keys_are_namespaced_and_reset_with_the_dataset() -> None:
     # write to an already-instantiated widget.
     assert state_module.EXPORT_FORMAT in state_module.DEFAULTS
     assert state_module.EXPORT_FORMAT not in state_module.ACTIVE_DATASET_KEYS
+    # Verified lineage spans dataset switches, so it is deliberately not
+    # dataset-scoped; a full session reset still clears it.
+    assert state_module.SAMPLE_LINEAGE in state_module.DEFAULTS
+    assert state_module.SAMPLE_LINEAGE not in state_module.ACTIVE_DATASET_KEYS
+
+
+def test_sample_lineage_survives_dataset_switch_and_resets_with_session() -> None:
+    store: dict[str, Any] = {}
+    state_module.initialize_state(store)
+    source = "a" * 32
+    derived = "b" * 32
+    state_module.set_sample_lineage(source, "retail_sales", store)
+    state_module.set_sample_lineage(derived, "retail_sales", store)
+
+    state_module.set_active_dataset(derived, _metadata(derived), store)
+
+    assert state_module.sample_id_for_lineage(source, store) == "retail_sales"
+    assert state_module.sample_id_for_lineage(derived, store) == "retail_sales"
+
+    state_module.clear_sample_lineage(derived, store)
+    assert state_module.sample_id_for_lineage(derived, store) is None
+    assert state_module.sample_id_for_lineage(source, store) == "retail_sales"
+
+    state_module.reset_state(store)
+    assert state_module.sample_id_for_lineage(source, store) is None
 
 
 def test_sample_state_is_not_shared_between_plain_dicts() -> None:

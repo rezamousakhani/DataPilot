@@ -67,13 +67,23 @@ PREPARE_VERSION_CHOICE = f"{STATE_PREFIX}prepare_version_choice"
 #: out of ``ACTIVE_DATASET_KEYS`` for the same reason as ``EXPLORER_LIMIT``.
 PREPARE_LIMIT = f"{STATE_PREFIX}prepare_limit"
 #: The sample dataset the active dataset came from, tagged with its dataset id.
-#: A derived version gets a new id, so it is no longer treated as the sample.
+#: A derived version gets a new id; sample guidance is re-resolved for it before
+#: this tag is set to the new id.
 ACTIVE_SAMPLE = f"{STATE_PREFIX}active_sample"
+#: Verified sample lineage by dataset id. Unlike ACTIVE_SAMPLE, this survives
+#: dataset switches so derived versions and original samples can be re-tagged
+#: without guessing identity from a user-controlled filename.
+SAMPLE_LINEAGE = f"{STATE_PREFIX}sample_lineage"
+#: Which curated questions remain valid for the active dataset, with any UI
+#: notice. Also tagged with the dataset id so stale guidance is never shown.
+SAMPLE_GUIDANCE = f"{STATE_PREFIX}sample_guidance"
 #: One-shot question text chosen from the example list. Consumed at the start
 #: of the next Analyst render to prefill the form, then cleared.
 ASK_DRAFT = f"{STATE_PREFIX}ask_draft"
 #: The last deterministic demo run, tagged with the dataset it belongs to.
 DEMO_RESULT = f"{STATE_PREFIX}demo_result"
+#: The last generic deterministic Plan Builder run for this dataset.
+PLAN_BUILDER_RESULT = f"{STATE_PREFIX}plan_builder_result"
 #: The last prepared dataset download, tagged with its dataset and format.
 DATASET_EXPORT = f"{STATE_PREFIX}dataset_export"
 #: Which snapshot format the Dataset page offers. A widget key, so it stays
@@ -107,8 +117,11 @@ DEFAULTS: dict[str, Any] = {
     # Mirrors ``api_client.PREVIEW_DEFAULT_LIMIT``; a test keeps them equal.
     PREPARE_LIMIT: 20,
     ACTIVE_SAMPLE: None,
+    SAMPLE_LINEAGE: {},
+    SAMPLE_GUIDANCE: None,
     ASK_DRAFT: None,
     DEMO_RESULT: None,
+    PLAN_BUILDER_RESULT: None,
     DATASET_EXPORT: None,
     EXPORT_FORMAT: "csv",
 }
@@ -135,8 +148,10 @@ ACTIVE_DATASET_KEYS: tuple[str, ...] = (
     PREPARE_ERROR,
     PREPARE_VERSIONS,
     ACTIVE_SAMPLE,
+    SAMPLE_GUIDANCE,
     ASK_DRAFT,
     DEMO_RESULT,
+    PLAN_BUILDER_RESULT,
     DATASET_EXPORT,
 )
 
@@ -230,6 +245,69 @@ def active_sample_id(
         return None
     sample_id = record.get("sample_id")
     return sample_id if isinstance(sample_id, str) else None
+
+
+def clear_active_sample(state: MutableMapping[str, Any] | None = None) -> None:
+    """Remove the active-sample tag without touching verified lineage."""
+
+    _target(state)[ACTIVE_SAMPLE] = None
+
+
+def set_sample_lineage(
+    dataset_id: str,
+    sample_id: str,
+    state: MutableMapping[str, Any] | None = None,
+) -> None:
+    """Record a verified sample identity for one dataset id."""
+
+    target = _target(state)
+    record = target.get(SAMPLE_LINEAGE)
+    if not isinstance(record, dict):
+        record = {}
+        target[SAMPLE_LINEAGE] = record
+    record[dataset_id] = sample_id
+
+
+def sample_id_for_lineage(
+    dataset_id: str,
+    state: MutableMapping[str, Any] | None = None,
+) -> str | None:
+    """Return a verified sample identity for ``dataset_id``, if one exists."""
+
+    record = _target(state).get(SAMPLE_LINEAGE)
+    if not isinstance(record, dict):
+        return None
+    sample_id = record.get(dataset_id)
+    return sample_id if isinstance(sample_id, str) else None
+
+
+def clear_sample_lineage(
+    dataset_id: str,
+    state: MutableMapping[str, Any] | None = None,
+) -> None:
+    """Forget one dataset's verified sample identity."""
+
+    record = _target(state).get(SAMPLE_LINEAGE)
+    if isinstance(record, dict):
+        record.pop(dataset_id, None)
+
+
+def set_sample_guidance(guidance: Any, state: MutableMapping[str, Any] | None = None) -> None:
+    """Store the resolved sample guidance for the active dataset."""
+
+    _target(state)[SAMPLE_GUIDANCE] = guidance
+
+
+def sample_guidance(
+    dataset_id: str,
+    state: MutableMapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Return resolved guidance only when it belongs to ``dataset_id``."""
+
+    record = _target(state).get(SAMPLE_GUIDANCE)
+    if isinstance(record, dict) and record.get("dataset_id") == dataset_id:
+        return record
+    return None
 
 
 def cached_schema(

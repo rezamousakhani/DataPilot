@@ -242,6 +242,8 @@ frontend/
   results.py        result layout, deterministic demo rendering, CSV download
   prepare.py        pure plan construction and operation-id attempt helpers
   samples.py        curated sample definitions and their guided analysis plans
+  sample_guidance.py backend-validated guidance for derived dataset versions
+  plan_builder.py   pure deterministic plan payload builder
   export.py         safe CSV serialisation and filename sanitisation
   navigation.py     native cross-page links using the registered st.Page objects
   views/            home, dataset, explorer, prepare, analyst, history (one page each)
@@ -288,11 +290,17 @@ Tests use controlled external providers/transports while running real internal s
 
 ### Samples and guided deterministic plans
 
-`samples/` holds three synthetic CSV files (Retail Sales, E-commerce Customers, Support Operations) and a README documenting their columns, quality issues, and questions. `frontend/samples.py` defines the catalog and each question's fixed plan; it is pure data with no Streamlit or HTTP imports. The Dataset view uploads a sample through the normal `POST /datasets` path (`views/upload.py:load_sample`) and tags the resulting dataset id in session state (`ACTIVE_SAMPLE`). The tag is keyed by dataset id, so opening a derived version (which has a new id) never inherits the sample's questions.
+`samples/` holds three synthetic CSV files (Retail Sales, E-commerce Customers, Support Operations) and a README documenting their columns, quality issues, and questions. `frontend/samples.py` defines the catalog and each question's fixed plan; it is pure data with no Streamlit or HTTP imports. The Dataset view uploads a sample through the normal `POST /datasets` path (`views/upload.py:load_sample`) and tags the resulting dataset id in session state (`ACTIVE_SAMPLE`). The tag is keyed by dataset id. Verified sample identity is also recorded in `SAMPLE_LINEAGE` when the sample is loaded and is propagated to derived versions when Apply succeeds; filenames are never used to infer identity. Sample load and `views/prepare.py:_open_version` both call `frontend/sample_guidance.py:resolve`, which attempts to validate every guided plan against the target dataset through `POST /datasets/{id}/analysis/validate`; the backend reuses `analysis.validation.validate_plan` and never executes the plan. Backend validation failures leave plans unchecked and unavailable for execution, while valid plans remain available when other plans are unchecked. Compatible questions are re-tagged for the derived dataset with a notice for any unchecked plans, and the tag is cleared with an explicit UI notice only when no valid guided plans remain. The Analyst page fails closed: only questions explicitly present in `SAMPLE_GUIDANCE` are shown, and missing, mismatched, or malformed guidance produces a notice instead of a fallback to all curated plans.
 
 The Analyst view offers the active sample's questions. Selecting one fills the question box through a one-shot `ASK_DRAFT` value consumed at the top of the next render, which rotates the form nonce and gives the text area a fresh identity. **Run deterministic demo** sends the question's plan to `POST /datasets/{id}/analysis` through `ApiClient.run_analysis`, which parses the response into `DeterministicAnalysis` (the shared `AskAnalysis` projection plus the `execution` block). The result is rendered by `results.render_deterministic_result`, labelled **Deterministic Demo**, and shows the plan, generated SQL, evidence, and the same CSV download. No AI explanation is attached and `/ask` is untouched. Deterministic runs are not added to session History, which remains AI-only.
 
 `tests/test_samples.py` uploads each sample and executes every guided plan against the real backend; `tests/test_frontend_sample_flow.py` drives the real `AppTest` widget tree for sample loading, question selection, deterministic runs, and AI-disabled guidance.
+
+### Generic deterministic Plan Builder
+
+The Analyst page also offers a compact Plan Builder for any active dataset, including user uploads. `frontend/plan_builder.py` is pure: it maps constrained widget choices into the backend's strict `AnalysisPlan` JSON shape, selecting operations and columns from the backend `/schema` response. The supported subset is `count_rows`, `count_distinct`, `sum`, `average`, `median`, `min`, `max`, `missing_values`, `group_by`, and `top_n`, with one optional typed filter using allowlisted operators per column kind. No SQL, Python, arbitrary column name, or operator is accepted from the widget payload, and the frontend performs no analysis itself.
+
+Running the builder calls `ApiClient.run_analysis` (`POST /datasets/{id}/analysis`); the backend validates and executes the plan. The result is stored in `PLAN_BUILDER_RESULT`, tagged with the dataset id, and rendered through `results.render_deterministic_result`, so the existing table, chart, evidence, limitations, plan inspection, and CSV download surfaces are reused. This path never calls `/ask` and works with AI disabled. The curated sample experience remains separate and unchanged: sample questions still fill the AI form or run their fixed plans directly.
 
 ### Quality visibility, downloads, and navigation
 
