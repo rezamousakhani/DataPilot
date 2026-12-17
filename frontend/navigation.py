@@ -21,6 +21,7 @@ PAGE_KEYS: tuple[str, ...] = (
     "dataset",
     "explorer",
     "prepare",
+    "insights",
     "analyst",
     "history",
 )

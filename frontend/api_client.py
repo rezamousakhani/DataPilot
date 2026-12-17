@@ -1363,6 +1363,279 @@ class ConversationView:
         return cls(dataset_id=dataset_id, turns=turns)
 
 
+INSIGHT_CATEGORIES = frozenset(
+    {"data_quality", "statistical_pattern", "business_insight"}
+)
+INSIGHT_SEVERITIES = frozenset({"high", "medium", "low"})
+INSIGHT_CONFIDENCES = frozenset({"high", "medium", "low"})
+NARRATIVE_SOURCES = frozenset({"ai_assisted", "deterministic_fallback"})
+
+
+@dataclass(frozen=True, slots=True)
+class InsightEvidence:
+    metric: str
+    value: int | float | str | None
+    unit: str | None = None
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "InsightEvidence":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight evidence is not an object"
+            )
+        raw_value = payload.get("value")
+        if isinstance(raw_value, bool) or not isinstance(
+            raw_value, (int, float, str, type(None))
+        ):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight evidence value is invalid"
+            )
+        if isinstance(raw_value, float) and not math.isfinite(raw_value):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight evidence value is invalid"
+            )
+        unit = payload.get("unit")
+        if unit is not None and (not isinstance(unit, str) or not unit):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight evidence unit is invalid"
+            )
+        return cls(
+            metric=_required_text(payload, "metric"),
+            value=raw_value,
+            unit=unit,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Insight:
+    id: str
+    category: str
+    kind: str
+    title: str
+    description: str
+    severity: str
+    confidence: str
+    confidence_note: str
+    columns: tuple[str, ...]
+    evidence: tuple[InsightEvidence, ...]
+    sample_size: int
+    scope: str
+    detection_method: str
+    suggested_action: str
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "Insight":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight is not an object"
+            )
+        category = _required_text(payload, "category")
+        if category not in INSIGHT_CATEGORIES:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight category is unknown"
+            )
+        severity = _required_text(payload, "severity")
+        if severity not in INSIGHT_SEVERITIES:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight severity is unknown"
+            )
+        confidence = _required_text(payload, "confidence")
+        if confidence not in INSIGHT_CONFIDENCES:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight confidence is unknown"
+            )
+        columns_raw = payload.get("columns")
+        if not isinstance(columns_raw, list) or any(
+            not isinstance(column, str) or not column for column in columns_raw
+        ):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight columns are invalid"
+            )
+        evidence_raw = payload.get("evidence")
+        if not isinstance(evidence_raw, list):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight evidence is missing"
+            )
+        return cls(
+            id=_required_text(payload, "id"),
+            category=category,
+            kind=_required_text(payload, "kind"),
+            title=_required_text(payload, "title"),
+            description=_required_text(payload, "description"),
+            severity=severity,
+            confidence=confidence,
+            confidence_note=_required_text(payload, "confidence_note"),
+            columns=tuple(columns_raw),
+            evidence=tuple(
+                InsightEvidence.from_payload(entry) for entry in evidence_raw
+            ),
+            sample_size=_required_count(payload, "sample_size"),
+            scope=_required_text(payload, "scope"),
+            detection_method=_required_text(payload, "detection_method"),
+            suggested_action=_required_text(payload, "suggested_action"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class InsightLimits:
+    max_insights: int
+    max_columns_scanned: int
+    max_correlation_columns: int
+    insights_truncated: bool
+    columns_truncated: bool
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "InsightLimits":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight limits are not an object"
+            )
+        return cls(
+            max_insights=_required_count(payload, "max_insights"),
+            max_columns_scanned=_required_count(payload, "max_columns_scanned"),
+            max_correlation_columns=_required_count(
+                payload, "max_correlation_columns"
+            ),
+            insights_truncated=_required_bool(payload, "insights_truncated"),
+            columns_truncated=_required_bool(payload, "columns_truncated"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetInsights:
+    dataset_id: str
+    row_count: int
+    column_count: int
+    insights: tuple[Insight, ...]
+    limits: InsightLimits
+    limitations: tuple[str, ...]
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "DatasetInsights":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insights payload is not an object"
+            )
+        insights_raw = payload.get("insights")
+        if not isinstance(insights_raw, list):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insights list is missing"
+            )
+        limitations_raw = payload.get("limitations")
+        if not isinstance(limitations_raw, list) or any(
+            not isinstance(item, str) for item in limitations_raw
+        ):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE, detail="insight limitations are invalid"
+            )
+        return cls(
+            dataset_id=_required_text(payload, "dataset_id"),
+            row_count=_required_count(payload, "row_count"),
+            column_count=_required_count(payload, "column_count"),
+            insights=tuple(Insight.from_payload(entry) for entry in insights_raw),
+            limits=InsightLimits.from_payload(payload.get("limits")),
+            limitations=tuple(limitations_raw),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class InsightNarrativeItem:
+    insight_id: str
+    explanation: str
+    suggested_action: str | None = None
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "InsightNarrativeItem":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="insight narrative item is not an object",
+            )
+        action = payload.get("suggested_action")
+        if action is not None and (not isinstance(action, str) or not action):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="insight narrative action is invalid",
+            )
+        return cls(
+            insight_id=_required_text(payload, "insight_id"),
+            explanation=_required_text(payload, "explanation"),
+            suggested_action=action,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class InsightNarrative:
+    headline: str
+    overview: str
+    insights: tuple[InsightNarrativeItem, ...]
+    follow_up_questions: tuple[str, ...]
+    source: str
+    verified: bool
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "InsightNarrative":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="insight narrative is not an object",
+            )
+        source = _required_text(payload, "source")
+        if source not in NARRATIVE_SOURCES:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="insight narrative source is unknown",
+            )
+        verified = _required_bool(payload, "verified")
+        if not verified:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="insight narrative must be verified",
+            )
+        items_raw = payload.get("insights")
+        if not isinstance(items_raw, list):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="insight narrative items are missing",
+            )
+        questions_raw = payload.get("follow_up_questions")
+        if not isinstance(questions_raw, list) or any(
+            not isinstance(item, str) or not item for item in questions_raw
+        ):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="insight narrative follow-up questions are invalid",
+            )
+        return cls(
+            headline=_required_text(payload, "headline"),
+            overview=_required_text(payload, "overview"),
+            insights=tuple(
+                InsightNarrativeItem.from_payload(entry) for entry in items_raw
+            ),
+            follow_up_questions=tuple(questions_raw),
+            source=source,
+            verified=verified,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class InsightNarrativeResult:
+    dataset_id: str
+    narrative: InsightNarrative
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "InsightNarrativeResult":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="insight narrative response is not an object",
+            )
+        return cls(
+            dataset_id=_required_text(payload, "dataset_id"),
+            narrative=InsightNarrative.from_payload(payload.get("narrative")),
+        )
+
+
 def _text_list(payload: dict[str, Any], key: str) -> tuple[str, ...]:
     value = payload.get(key)
     if not isinstance(value, list):
@@ -1738,6 +2011,40 @@ class ApiClient:
             f"/datasets/{quote(dataset_id, safe='')}/conversation",
         )
         self._require_success(response)
+
+    def get_insights(self, dataset_id: str) -> DatasetInsights:
+        """Fetch deterministic automatic insights for one stored dataset."""
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        payload = self._request_json(
+            "GET",
+            f"/datasets/{quote(dataset_id, safe='')}/insights",
+        )
+        result = DatasetInsights.from_payload(payload)
+        if result.dataset_id != dataset_id:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="insights dataset does not match the request",
+            )
+        return result
+
+    def generate_insight_narrative(self, dataset_id: str) -> InsightNarrative:
+        """Generate the optional AI narrative over verified insights."""
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        payload = self._request_json(
+            "POST",
+            f"/datasets/{quote(dataset_id, safe='')}/insights/narrative",
+        )
+        result = InsightNarrativeResult.from_payload(payload)
+        if result.dataset_id != dataset_id:
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="insight narrative dataset does not match the request",
+            )
+        return result.narrative
 
     def run_analysis(
         self,

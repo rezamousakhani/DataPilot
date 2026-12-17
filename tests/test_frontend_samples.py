@@ -172,21 +172,22 @@ def test_application_builds_and_registers_every_navigation_page() -> None:
         "navigation.register_pages(pages)\n"
         "st.write('keys=' + ','.join(sorted(pages)))\n"
         "st.write('titles=' + ','.join(pages[k].title for k in "
-        "['home','dataset','explorer','prepare','analyst','history']))\n"
+        "['home','dataset','explorer','prepare','insights','analyst','history']))\n"
     )
     app = AppTest.from_string(script).run()
 
     assert list(app.exception) == []
     values = " ".join(item.value for item in app.markdown)
-    assert "keys=analyst,dataset,explorer,history,home,prepare" in values
+    assert "keys=analyst,dataset,explorer,history,home,insights,prepare" in values
     assert (
-        "titles=Home,Dataset,Explorer,Prepare,Analyst,History" in values
+        "titles=Home,Dataset,Explorer,Prepare,Insights,Analyst,History" in values
     )
     assert set(navigation.PAGE_KEYS) == {
         "home",
         "dataset",
         "explorer",
         "prepare",
+        "insights",
         "analyst",
         "history",
     }

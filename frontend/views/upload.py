@@ -286,6 +286,7 @@ def _render_active_dataset() -> None:
     navigation.page_link(
         "prepare", label="Review quality and prepare", icon="🧹"
     )
+    navigation.page_link("insights", label="View automatic insights", icon="💡")
     navigation.page_link("analyst", label="Analyse this dataset", icon="💬")
 
     _render_download(metadata)

@@ -90,6 +90,10 @@ ASK_DRAFT = f"{STATE_PREFIX}ask_draft"
 DEMO_RESULT = f"{STATE_PREFIX}demo_result"
 #: The conversation context view for the active dataset, tagged with its id.
 CONVERSATION = f"{STATE_PREFIX}conversation"
+#: The last deterministic insights response, tagged with its dataset id.
+INSIGHTS = f"{STATE_PREFIX}insights"
+#: The last optional AI narrative over insights, tagged with its dataset id.
+INSIGHT_NARRATIVE = f"{STATE_PREFIX}insight_narrative"
 #: The last generic deterministic Plan Builder run for this dataset.
 PLAN_BUILDER_RESULT = f"{STATE_PREFIX}plan_builder_result"
 #: The last prepared dataset download, tagged with its dataset and format.
@@ -133,6 +137,8 @@ DEFAULTS: dict[str, Any] = {
     ASK_DRAFT: None,
     DEMO_RESULT: None,
     CONVERSATION: None,
+    INSIGHTS: None,
+    INSIGHT_NARRATIVE: None,
     PLAN_BUILDER_RESULT: None,
     DATASET_EXPORT: None,
     EXPORT_FORMAT: "csv",
@@ -167,6 +173,8 @@ ACTIVE_DATASET_KEYS: tuple[str, ...] = (
     ASK_DRAFT,
     DEMO_RESULT,
     CONVERSATION,
+    INSIGHTS,
+    INSIGHT_NARRATIVE,
     PLAN_BUILDER_RESULT,
     DATASET_EXPORT,
 )

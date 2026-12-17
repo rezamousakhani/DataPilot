@@ -25,6 +25,7 @@ and talks to the backend over HTTP.
 | **Generic deterministic Plan Builder** | On any active dataset, build a small validated plan from its actual schema — count, scalar aggregates, grouping, date buckets, and a typed filter — and run it through the same `/analysis` endpoint with no AI provider. |
 | **AI analyst (optional)** | With `DATAPILOT_AI_ENABLED=true` and a provider key, plain-language questions go through plan → validation → deterministic execution → claim-validated explanation. |
 | **Contextual follow-ups** | Bounded, dataset-scoped conversation turns let follow-up questions refer to earlier questions on the same dataset. Every new plan is re-validated; switching datasets or versions starts fresh, and context can be cleared without touching History. |
+| **Automatic insights** | A deterministic insights engine discovers data-quality issues, statistical patterns, correlations, outliers, time trends, and business findings with traceable evidence. Optional AI narrative explains verified insights without inventing metrics. |
 | **Data Explorer** | Column schema with analysis kinds and a bounded preview of the stored snapshot. |
 | **Data quality** | Missing values, duplicates, numeric summaries, categorical top values, interquartile outliers, and a bounded correlation matrix — all from one profiling pass. |
 | **Preparation & versioning** | Seven declarative operations with optional AI proposals, editable plans, preview-first Apply, idempotent operation IDs, copy-on-write immutable versions, and version history. |
@@ -233,6 +234,8 @@ failure modes, and invariants.
 | `POST` | `/datasets/{id}/analysis` | Run one explicit deterministic analysis plan |
 | `POST` | `/datasets/{id}/plan` | Ask a question; returns a validated plan (AI only, never executes) |
 | `POST` | `/datasets/{id}/ask` | Plan, execute, and explain a question (AI only) |
+| `GET` | `/datasets/{id}/insights` | Deterministic, bounded, evidence-backed automatic insights |
+| `POST` | `/datasets/{id}/insights/narrative` | Optional AI narrative over verified insights (AI only) |
 | `GET` | `/datasets/{id}/conversation` | Read the bounded conversation context for this dataset |
 | `DELETE` | `/datasets/{id}/conversation` | Clear conversation context (datasets and History untouched) |
 | `DELETE` | `/datasets/{id}` | Delete the session immediately |
@@ -383,6 +386,10 @@ Copy `.env.example` to `.env` only if you need overrides. Important variables:
 | `DATAPILOT_AI_CONTEXT_MAX_BYTES` | `8192` | Maximum serialized conversation context bytes sent to the planner |
 | `DATAPILOT_AI_CONTEXT_MAX_MESSAGE_CHARS` | `500` | Maximum stored question/assistant message characters |
 | `DATAPILOT_AI_CONTEXT_MAX_CONVERSATIONS` | `50` | Maximum in-memory dataset conversations before oldest eviction |
+| `DATAPILOT_AI_INSIGHT_NARRATIVE_BYTES` | `8192` | Maximum serialized verified-insight payload sent to the AI narrative model |
+| `DATAPILOT_INSIGHTS_MAX_INSIGHTS` | `20` | Maximum returned insights after deterministic ranking |
+| `DATAPILOT_INSIGHTS_MAX_COLUMNS` | `50` | Maximum columns scanned for per-column and group findings |
+| `DATAPILOT_INSIGHTS_MAX_CORRELATION_COLUMNS` | `15` | Maximum numeric columns passed to correlation before the matrix is computed |
 | `DATAPILOT_API_BASE_URL` | `http://127.0.0.1:8000` | Frontend → backend URL (frontend process only) |
 | `DATAPILOT_DATASET_SESSION_TTL_SECONDS` | `3600` | Session lifetime |
 | `DATAPILOT_MAX_UPLOAD_SIZE_BYTES` | `10485760` | Maximum upload size |
@@ -401,9 +408,9 @@ Copy `.env.example` to `.env` only if you need overrides. Important variables:
 The suite is deterministic and offline: provider calls are replaced by fakes or
 mock transports, and no credentials are needed. It covers ingestion, profiling,
 quality, preparation validation/execution, versioning, idempotency, the analysis
-engine, AI planning/explanation/claim validation, HTTP contracts, the Streamlit
-views via `AppTest`, sample data and plans, dataset export, and an end-to-end
-journey test (`tests/test_e2e_demo_journey.py`).
+engine, automatic insights, AI planning/explanation/narrative validation, HTTP
+contracts, the Streamlit views via `AppTest`, sample data and plans, dataset
+export, and an end-to-end journey test (`tests/test_e2e_demo_journey.py`).
 
 `.github/workflows/ci.yml` runs `compileall` and the full test suite on Python
 3.12 for pushes to `main` and pull requests.
@@ -425,8 +432,12 @@ journey test (`tests/test_e2e_demo_journey.py`).
   across workers.
 - **Follow-ups are bounded and session-memory only.** Conversation context is
   per exact dataset id, kept in backend process memory with TTL/turn/byte
-  limits, and never inherited by derived versions. No forecasting, automatic
-  insight discovery, or AI data-preparation Apply exists yet.
+  limits, and never inherited by derived versions.
+- **Insights are descriptive heuristics, not prediction.** The insights engine
+  reports bounded deterministic findings with evidence, confidence, and
+  limitations. It does not perform forecasting, ML prediction, causal
+  inference, or statistical significance testing; AI narrative only explains
+  verified insights and falls back deterministically on failure.
 - **No committed screenshots yet** (see [Screenshots](#screenshots)).
 - **Docker image build was not exercised in the authoring environment** (no
   Docker daemon); `docker-compose.yml` is syntax-validated and CI runs the test
@@ -440,7 +451,8 @@ src/datapilot/
   data/           ingestion, profiling, session store (sessions, versions, export)
   preparation/    declarative plan schema, dataset-aware validation, Pandas execution
   analysis/       plan schema, validation, restricted DuckDB compiler, engine
-  ai/             provider, planning, bounded explanation payload, claim validation
+  ai/             provider, planning, bounded explanation payload, claim validation, insight narrative
+  insights/       bounded deterministic automatic insight discovery
   api/            FastAPI app, routes (datasets, preparations, analysis, ai), quality projection
   schemas/        strict HTTP and AI contracts
 frontend/

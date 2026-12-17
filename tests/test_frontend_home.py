@@ -163,6 +163,7 @@ def test_every_registered_page_has_a_unique_url_path(
         "Dataset",
         "Explorer",
         "Prepare",
+        "Insights",
         "Analyst",
         "History",
     ]

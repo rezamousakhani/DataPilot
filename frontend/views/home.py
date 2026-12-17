@@ -85,8 +85,8 @@ def _render_how_it_works() -> None:
         "own CSV or Excel file."
     )
     inspect.markdown(
-        "**2. Inspect and prepare**\n\nExplore columns, review data quality, "
-        "and preview cleaning steps before storing a new version."
+        "**2. Inspect, prepare, and discover**\n\nExplore columns, review "
+        "quality, preview cleaning steps, and read automatic insights."
     )
     ask.markdown(
         "**3. Analyse**\n\nRun guided deterministic questions without an AI "
@@ -115,13 +115,14 @@ def _render_workspace() -> None:
         columns.metric("Columns", f"{metadata.column_count:,}")
         st.caption(
             "Use the Explorer page to inspect the columns and sample rows, the "
-            "Prepare page to clean and version it, or the Analyst page to ask a "
-            "question about it."
+            "Prepare page to clean and version it, Insights to review automatic "
+            "findings, or the Analyst page to ask a question about it."
         )
         navigation.page_link("explorer", label="Inspect the data", icon="🔍")
         navigation.page_link(
             "prepare", label="Review quality and prepare", icon="🧹"
         )
+        navigation.page_link("insights", label="View automatic insights", icon="💡")
         navigation.page_link("analyst", label="Open the Analyst", icon="💬")
     else:
         st.info(

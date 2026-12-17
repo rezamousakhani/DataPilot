@@ -19,7 +19,7 @@ import streamlit as st
 
 from frontend import navigation as navigation_module
 from frontend.state import initialize_state
-from frontend.views import analyst, explorer, history, home, prepare, upload
+from frontend.views import analyst, explorer, history, home, insights, prepare, upload
 
 
 def _build_pages() -> dict[str, object]:
@@ -37,6 +37,9 @@ def _build_pages() -> dict[str, object]:
         ),
         "prepare": st.Page(
             prepare.render, title="Prepare", icon="🧹", url_path="prepare"
+        ),
+        "insights": st.Page(
+            insights.render, title="Insights", icon="💡", url_path="insights"
         ),
         "analyst": st.Page(
             analyst.render, title="Analyst", icon="💬", url_path="analyst"
@@ -66,6 +69,7 @@ def main() -> None:
             pages["dataset"],
             pages["explorer"],
             pages["prepare"],
+            pages["insights"],
             pages["analyst"],
             pages["history"],
         ]

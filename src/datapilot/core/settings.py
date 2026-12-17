@@ -222,6 +222,30 @@ class Settings(BaseSettings):
         le=1000,
         validation_alias="DATAPILOT_AI_CONTEXT_MAX_CONVERSATIONS",
     )
+    ai_insight_narrative_bytes: int = Field(
+        default=8192,
+        ge=1024,
+        le=65536,
+        validation_alias="DATAPILOT_AI_INSIGHT_NARRATIVE_BYTES",
+    )
+    insights_max_insights: int = Field(
+        default=20,
+        ge=1,
+        le=100,
+        validation_alias="DATAPILOT_INSIGHTS_MAX_INSIGHTS",
+    )
+    insights_max_columns: int = Field(
+        default=50,
+        ge=1,
+        le=200,
+        validation_alias="DATAPILOT_INSIGHTS_MAX_COLUMNS",
+    )
+    insights_max_correlation_columns: int = Field(
+        default=15,
+        ge=2,
+        le=50,
+        validation_alias="DATAPILOT_INSIGHTS_MAX_CORRELATION_COLUMNS",
+    )
     openai_api_key: SecretStr = Field(
         default_factory=lambda: SecretStr(""),
         validation_alias="OPENAI_API_KEY",

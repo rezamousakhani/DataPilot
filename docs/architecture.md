@@ -10,6 +10,7 @@ DataPilot is a modular monolith. Phase 1 established configuration, safe logging
 | `datapilot.api` | HTTP adapter, health/dataset/analysis/plan/ask routes, lifespan and safe errors | Core, data, analysis, AI, schemas, FastAPI |
 | `datapilot.data` | Safe CSV/XLSX ingestion, column typing, Pandas profiling, isolated temporary dataset sessions, snapshot export | `datapilot.core`, Pandas, openpyxl |
 | `datapilot.preparation` | Declarative preparation plan schema, sequential dataset-aware validation, deterministic Pandas execution | `datapilot.core`, `datapilot.data`, Pandas |
+| `datapilot.insights` | Bounded deterministic insight discovery over a dataset snapshot | `datapilot.core`, `datapilot.data`, `datapilot.schemas`, Pandas, NumPy |
 | `datapilot.analysis` | Analysis plan schema, plan validation, restricted query compilation, bounded execution, structured results | `datapilot.core`, `datapilot.data`, Pandas, DuckDB |
 | `datapilot.schemas` | Strict AI envelopes/claims and public HTTP contracts | Pydantic, analysis contracts |
 | `frontend` | Workspace UI adapter: HTTP client, session state, chart eligibility, result rendering, sample catalog, safe export helpers, native page links | Streamlit, httpx; no `datapilot` implementation module |
@@ -158,7 +159,7 @@ POST /datasets/{id}/ask {question}
   → AskAnswered with value-free AskPlan/AskAnalysis      API adapter
 ```
 
-`/plan` stops after planning and returns the full executable plan or bounded pipeline (including filter values), or an enumerated unsupported outcome. `/analysis` remains the single-plan endpoint and retains the Phase 3 `AnalysisResult` response, including compiler SQL with placeholders; `/analysis/pipeline` accepts pipelines and returns `AnalysisPipelineResult` with per-step provenance. `/analysis/validate` validates a single plan without executing it; `/analysis/pipeline/validate` does the same for pipelines. `/ask` returns an answered or unsupported discriminated union. Its plan summary removes filter values and represents a pipeline as `operation: "pipeline"` with step summaries; its analysis is the final step projected to `AskAnalysis` with pipeline provenance in evidence and limitations, and it omits dataset ID and execution internals. Neither AI route accepts SQL/code or adds an engine. Blocking provider, storage, and execution calls run off the event loop. `GET /datasets/{id}/conversation` reads the bounded turns for that dataset; `DELETE /datasets/{id}/conversation` clears them without touching the dataset or frontend History. Both validate that the dataset session is live.
+`/plan` stops after planning and returns the full executable plan or bounded pipeline (including filter values), or an enumerated unsupported outcome. `/analysis` remains the single-plan endpoint and retains the Phase 3 `AnalysisResult` response, including compiler SQL with placeholders; `/analysis/pipeline` accepts pipelines and returns `AnalysisPipelineResult` with per-step provenance. `/analysis/validate` validates a single plan without executing it; `/analysis/pipeline/validate` does the same for pipelines. `/ask` returns an answered or unsupported discriminated union. Its plan summary removes filter values and represents a pipeline as `operation: "pipeline"` with step summaries; its analysis is the final step projected to `AskAnalysis` with pipeline provenance in evidence and limitations, and it omits dataset ID and execution internals. Neither AI route accepts SQL/code or adds an engine. Blocking provider, storage, and execution calls run off the event loop. `GET /datasets/{id}/conversation` reads the bounded turns for that dataset; `DELETE /datasets/{id}/conversation` clears them without touching the dataset or frontend History. Both validate that the dataset session is live. `GET /datasets/{id}/insights` returns bounded deterministic insights; `POST /datasets/{id}/insights/narrative` recomputes the same verified insights and returns an optional validated AI narrative, returning the standard `ai_disabled` error when AI is off and a deterministic fallback when the provider fails or the draft is unsafe.
 
 ### Bounded conversation context (Phase 8 Step 2)
 
@@ -171,6 +172,7 @@ On `/ask`, the route snapshots the dataset's turns, passes them to `PlanningServ
 - `ChatProvider` is a tiny protocol returning immutable `ProviderResult`. Only `openai_provider.py` imports httpx; no vendor SDK is used.
 - `PlanningService` profiles locally, builds bounded context, normalizes optional conversation context to configured limits, invokes the provider once, strictly parses, and validates. It does not execute or repair a plan.
 - `ConversationStore` keeps bounded, dataset-scoped turns in process memory; it has no provider, HTTP, storage, or frontend dependency.
+- `InsightNarrativeService` receives only the verified `DatasetInsightsResponse`, sends an allowlisted byte-bounded payload, validates strict JSON, ids, bounded text, forbidden causal/predictive/significance wording, and numeric tokens against the payload, and falls back deterministically on any failure.
 - `ExplanationService` receives the original question, validated plan, and computed result. It builds the payload once and passes that same mapping to `explain` with `compiler.effective_ordering(plan)`; it performs no statistics or execution.
 - Services never import FastAPI, storage, or the analysis engine. Analysis never imports AI, HTTP adapters, or response schemas. Boundary tests enforce this separation.
 - Lifespan creates one provider only when AI is enabled, shares it and one bounded semaphore across planning/explanation, starts cleanup, and closes the owned client on shutdown or failed initialization. Borrowed clients in isolated provider tests remain caller-owned.
@@ -267,8 +269,12 @@ frontend/
   plan_builder.py   pure deterministic plan payload builder
   export.py         safe CSV serialisation and filename sanitisation
   navigation.py     native cross-page links using the registered st.Page objects
-  views/            home, dataset, explorer, prepare, analyst, history (one page each)
+  views/            home, dataset, explorer, prepare, insights, analyst, history (one page each)
 ```
+
+### Automatic insights (Phase 8 Step 4)
+
+`insights/engine.py` runs a bounded deterministic scan of the loaded frame without mutating it: duplicate rows, missing concentration, fully missing/constant/near-constant columns, high-cardinality and mixed-format columns, numeric skewness, IQR/3σ outlier screening, dominant categories, grouped totals/mean comparisons, bounded Pearson correlations, time-bucketed first-vs-last period trends, and non-negative value concentration. Each finding carries category, kind, severity, confidence with a basis note, columns, structured evidence, sample size, scope, detection method, and suggested action. At most `insights_max_columns` columns are scanned, at most `insights_max_correlation_columns` numeric columns enter correlation, per-kind caps limit candidates, and final output is deterministically ranked and capped by `insights_max_insights`; all findings are descriptive, with no causal, predictive, or significance claims. The frontend Insights page auto-loads findings, groups them by category, shows evidence and limitations, supports refresh, and offers optional AI narrative that never blocks deterministic insights.
 
 ### Result presentation
 
