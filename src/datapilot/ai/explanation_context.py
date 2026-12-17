@@ -73,13 +73,20 @@ def _metadata(result: AnalysisResult) -> dict[str, Any]:
     """Everything except the rows, in a fixed key order."""
 
     grouping = result.date_grouping
+    counts: dict[str, Any] = {
+        "source_row_count": result.source_row_count,
+        "matched_row_count": result.matched_row_count,
+        "result_row_count": result.result_row_count,
+    }
+    if result.input_source != "dataset":
+        # Label the counts honestly: they describe the final pipeline step's
+        # input, not the stored dataset, unless input_source is "dataset".
+        counts["input_source"] = result.input_source
+        if result.dataset_row_count is not None:
+            counts["dataset_row_count"] = result.dataset_row_count
     return {
         "operation": result.operation,
-        "counts": {
-            "source_row_count": result.source_row_count,
-            "matched_row_count": result.matched_row_count,
-            "result_row_count": result.result_row_count,
-        },
+        "counts": counts,
         "columns": _columns(result),
         "group_by": list(result.group_by),
         "date_grouping": (

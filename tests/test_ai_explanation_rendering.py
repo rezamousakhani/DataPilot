@@ -1264,3 +1264,133 @@ def test_missing_values_plural_truncation_notice_uses_column_wording() -> None:
     assert body_lines(explain(draft, result).text)[1] == (
         "The result was limited to 2 columns; only the first 2 are shown."
     )
+
+
+# ---------------------------------------------------------------------------
+# pipeline input provenance
+# ---------------------------------------------------------------------------
+
+
+def _pipeline_result(
+    *,
+    input_source: str,
+    dataset_row_count: int | None,
+    source: int,
+    matched: int,
+    rows: list[dict[str, object]],
+    operation: str = "percentile",
+    filters: tuple[tuple[str, str], ...] = (),
+    group_by: tuple[str, ...] = (),
+) -> AnalysisResult:
+    return AnalysisResult(
+        dataset_id="ds",
+        operation=operation,
+        columns_used=[],
+        group_by=list(group_by),
+        date_grouping=None,
+        filters_applied=[
+            AppliedFilter(column=column, operator=operator)
+            for column, operator in filters
+        ],
+        source_row_count=source,
+        matched_row_count=matched,
+        result_row_count=len(rows),
+        rows=rows,
+        execution=ExecutionMetadata(
+            duration_ms=1.0,
+            sql="SELECT 1",
+            parameter_count=0,
+            row_limit=100,
+            truncated=False,
+        ),
+        evidence=[],
+        limitations=[],
+        input_source=input_source,
+        dataset_row_count=dataset_row_count,
+    )
+
+
+def test_pipeline_count_claims_label_the_intermediate_input() -> None:
+    result = _pipeline_result(
+        input_source="grouped",
+        dataset_row_count=4,
+        source=2,
+        matched=2,
+        rows=[{"percentile_sum_amount": 50.0}],
+    )
+
+    assert body_lines(render_count(result, "source_row_count")) == [
+        "The input from step 'grouped' contains 2 rows."
+    ]
+    assert body_lines(render_count(result, "matched_row_count")) == [
+        "All 2 rows from step 'grouped' were included."
+    ]
+
+
+def test_pipeline_count_claims_never_call_an_intermediate_count_stored() -> None:
+    result = _pipeline_result(
+        input_source="grouped",
+        dataset_row_count=4,
+        source=2,
+        matched=1,
+        rows=[{"v": 1.0}],
+        filters=(("v", "gt"),),
+    )
+
+    source_line = body_lines(render_count(result, "source_row_count"))[0]
+    matched_line = body_lines(render_count(result, "matched_row_count"))[0]
+    assert "stored" not in source_line
+    assert "stored" not in matched_line
+    assert source_line == "The input from step 'grouped' contains 2 rows."
+    assert matched_line == "1 of 2 rows from step 'grouped' matched the filters."
+
+
+def test_pipeline_fallback_explains_the_intermediate_input_and_dataset_size() -> None:
+    result = _pipeline_result(
+        input_source="grouped",
+        dataset_row_count=4,
+        source=2,
+        matched=2,
+        rows=[{"percentile_sum_amount": 50.0}],
+    )
+
+    text = render_fallback(result).text
+
+    assert text == (
+        f"{HEADER}\n"
+        "The analysis was computed over all 2 input rows from step 'grouped'. "
+        "The stored dataset contains 4 rows."
+    )
+    assert "stored rows" not in text
+
+
+def test_pipeline_fallback_with_zero_matched_rows_names_the_step() -> None:
+    result = _pipeline_result(
+        input_source="grouped",
+        dataset_row_count=4,
+        source=2,
+        matched=0,
+        rows=[{"v": None}],
+        filters=(("v", "gt"),),
+    )
+
+    text = render_fallback(result).text
+
+    assert "The input from step 'grouped' contains 2 rows." in text
+    assert "The stored dataset contains 4 rows." in text
+    assert "No rows matched the analysis." in text
+
+
+def test_single_step_results_keep_stored_dataset_wording() -> None:
+    result = make_result(
+        operation="percentile", rows=[{"v": 1.0}], matched=4, source=6
+    )
+
+    assert result.input_source == "dataset"
+    assert result.dataset_row_count is None
+    assert render_count(result, "source_row_count") == (
+        f"{HEADER}\nThe stored dataset contains 6 rows."
+    )
+    assert body_lines(render_fallback(result).text) == [
+        "The analysis was computed over 4 of 6 stored rows."
+    ]

@@ -11,8 +11,9 @@ import asyncio
 from fastapi import APIRouter, Request
 
 from datapilot.analysis.engine import AnalysisEngine
+from datapilot.analysis.pipeline import AnalysisPipeline, validate_pipeline
 from datapilot.analysis.plan import AnalysisPlan
-from datapilot.analysis.results import AnalysisResult
+from datapilot.analysis.results import AnalysisPipelineResult, AnalysisResult
 from datapilot.analysis.validation import validate_plan
 from datapilot.core.errors import InvalidAnalysisPlanError
 from datapilot.data.profiling import describe_columns
@@ -51,6 +52,49 @@ async def validate_dataset_plan(
             reason=error.message,
         )
     return AnalysisPlanValidation(dataset_id=dataset_id, valid=True)
+
+
+@router.post(
+    "/{dataset_id}/analysis/pipeline/validate",
+    response_model=AnalysisPlanValidation,
+)
+async def validate_dataset_pipeline(
+    request: Request,
+    dataset_id: str,
+    pipeline: AnalysisPipeline,
+) -> AnalysisPlanValidation:
+    """Validate one bounded pipeline against a stored dataset without executing."""
+
+    frame = await asyncio.to_thread(_store(request).load_dataset, dataset_id)
+    try:
+        validate_pipeline(pipeline, describe_columns(frame))
+    except InvalidAnalysisPlanError as error:
+        return AnalysisPlanValidation(
+            dataset_id=dataset_id,
+            valid=False,
+            reason=error.message,
+        )
+    return AnalysisPlanValidation(dataset_id=dataset_id, valid=True)
+
+
+@router.post(
+    "/{dataset_id}/analysis/pipeline",
+    response_model=AnalysisPipelineResult,
+)
+async def analyze_pipeline(
+    request: Request,
+    dataset_id: str,
+    pipeline: AnalysisPipeline,
+) -> AnalysisPipelineResult:
+    """Run one validated bounded pipeline against a stored dataset snapshot."""
+
+    frame = await asyncio.to_thread(_store(request).load_dataset, dataset_id)
+    return await asyncio.to_thread(
+        _engine(request).execute_pipeline,
+        dataset_id,
+        frame,
+        pipeline,
+    )
 
 
 @router.post(

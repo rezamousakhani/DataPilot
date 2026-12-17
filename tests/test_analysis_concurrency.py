@@ -27,6 +27,7 @@ from datapilot.analysis.engine import (
     _SlotLease,
     prepare_frame,
 )
+from datapilot.analysis.pipeline import AnalysisPipeline, PipelineStep
 from datapilot.analysis.plan import AnalysisPlan
 from datapilot.analysis.validation import describe_columns
 from datapilot.core.errors import (
@@ -484,4 +485,114 @@ def test_abandon_is_idempotent() -> None:
     assert job.slot_released is True
     assert engine._slots.acquire(blocking=False) is True
     assert engine._slots.acquire(blocking=False) is False
+    engine._slots.release()
+
+
+# ==========================================================================
+# Pipeline timeout, failure, and lease cleanup
+# ==========================================================================
+
+
+class _StepConnection:
+    """A fake DuckDB connection that succeeds once, then blocks or fails."""
+
+    def __init__(
+        self,
+        *,
+        block: bool,
+        started: threading.Event | None = None,
+        release: threading.Event | None = None,
+    ) -> None:
+        self._block = block
+        self._started = started
+        self._release = release
+        self.calls = 0
+        self.closed = False
+        self.closed_event = threading.Event()
+        self.interrupt_calls = 0
+
+    def register(self, _name: str, _frame: pd.DataFrame) -> None:
+        return None
+
+    def execute(self, _sql: str, _parameters: object) -> _FakeFrame:
+        self.calls += 1
+        if self.calls == 1:
+            return _FakeFrame(pd.DataFrame({"row_count": [3]}))
+        if self._block:
+            assert self._started is not None
+            assert self._release is not None
+            self._started.set()
+            self._release.wait(timeout=30.0)
+            return _FakeFrame(pd.DataFrame({"sum_row_count": [3]}))
+        raise RuntimeError("second pipeline step failed")
+
+    def interrupt(self) -> None:
+        self.interrupt_calls += 1
+
+    def close(self) -> None:
+        self.closed = True
+        self.closed_event.set()
+
+
+def _two_step_pipeline() -> AnalysisPipeline:
+    return AnalysisPipeline(
+        steps=[
+            PipelineStep(
+                id="first",
+                input="dataset",
+                plan=AnalysisPlan(operation="count_rows"),
+            ),
+            PipelineStep(
+                id="second",
+                input="first",
+                plan=AnalysisPlan(operation="sum", column="row_count"),
+            ),
+        ]
+    )
+
+
+def test_pipeline_timeout_during_a_later_step_keeps_its_slot_until_the_worker_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    connection = _StepConnection(
+        block=True, started=started, release=release
+    )
+    engine = _engine(max_concurrent_analyses=1, analysis_timeout_seconds=0.2)
+    monkeypatch.setattr(engine_module, "INTERRUPT_GRACE_SECONDS", 0.05)
+    engine._connect = lambda: connection  # type: ignore[method-assign]
+
+    try:
+        with pytest.raises(AnalysisTimeoutError):
+            engine.execute_pipeline(DATASET_ID, _frame(), _two_step_pipeline())
+
+        assert started.is_set()
+        assert connection.calls == 2
+        # The worker is still blocked in the second step, so it keeps the slot.
+        assert len(_live_workers()) == 1
+        with pytest.raises(AnalysisCapacityError):
+            engine.execute(DATASET_ID, _frame(), _plan())
+    finally:
+        release.set()
+        if started.is_set():
+            connection.closed_event.wait(5.0)
+
+    assert connection.closed is True
+    assert _wait_for_free_slot(engine)
+    assert _live_workers() == []
+
+
+def test_pipeline_failure_closes_the_connection_and_releases_the_slot() -> None:
+    connection = _StepConnection(block=False)
+    engine = _engine(max_concurrent_analyses=1)
+    engine._connect = lambda: connection  # type: ignore[method-assign]
+
+    with pytest.raises(AnalysisExecutionError):
+        engine.execute_pipeline(DATASET_ID, _frame(), _two_step_pipeline())
+
+    assert connection.calls == 2
+    assert connection.closed is True
+    assert _live_workers() == []
+    assert engine._slots.acquire(blocking=False) is True
     engine._slots.release()

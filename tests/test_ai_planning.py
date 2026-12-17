@@ -14,6 +14,7 @@ from datapilot.ai.context import build_dataset_context
 from datapilot.ai.planning import PlanningService
 from datapilot.ai.prompts import PLANNING_SYSTEM_PROMPT, build_planning_user_message
 from datapilot.ai.provider import ProviderResult
+from datapilot.analysis.pipeline import AnalysisPipeline
 from datapilot.core.errors import (
     AICapacityError,
     AIDisabledError,
@@ -441,3 +442,71 @@ def test_plan_is_never_executed(monkeypatch: pytest.MonkeyPatch) -> None:
     envelope = service.plan(_frame(), "How many rows?")
 
     assert isinstance(envelope, PlannedEnvelope)
+
+
+def test_valid_statistical_plan_is_validated() -> None:
+    service, _ = _service(
+        _planned({"operation": "stddev", "column": "amount"})
+    )
+
+    envelope = service.plan(_frame(), "What is the sample standard deviation?")
+
+    assert isinstance(envelope, PlannedEnvelope)
+    assert not isinstance(envelope.plan, AnalysisPipeline)
+    assert envelope.plan.operation == "stddev"
+
+
+def test_valid_pipeline_plan_is_validated_step_by_step() -> None:
+    service, _ = _service(
+        _planned(
+            {
+                "version": 1,
+                "steps": [
+                    {
+                        "id": "grouped",
+                        "input": "dataset",
+                        "plan": {
+                            "operation": "group_by",
+                            "group_by": ["region"],
+                            "aggregations": [
+                                {"function": "sum", "column": "amount"}
+                            ],
+                        },
+                    },
+                    {
+                        "id": "average",
+                        "input": "grouped",
+                        "plan": {
+                            "operation": "average",
+                            "column": "sum_amount",
+                        },
+                    },
+                ],
+            }
+        )
+    )
+
+    envelope = service.plan(_frame(), "Average regional total?")
+
+    assert isinstance(envelope, PlannedEnvelope)
+    assert isinstance(envelope.plan, AnalysisPipeline)
+    assert [step.id for step in envelope.plan.steps] == ["grouped", "average"]
+
+
+def test_invalid_pipeline_plan_is_rejected_before_execution() -> None:
+    service, _ = _service(
+        _planned(
+            {
+                "steps": [
+                    {
+                        "id": "first",
+                        "input": "dataset",
+                        "plan": {"operation": "sum", "column": "missing"},
+                    }
+                ]
+            }
+        )
+    )
+
+    with pytest.raises(AIUnusablePlanError):
+        service.plan(_frame(), "Sum a missing column")

@@ -219,7 +219,9 @@ failure modes, and invariants.
 | `POST` | `/datasets/{id}/preparations/preview?limit=20` | Preview a preparation plan (read-only) |
 | `POST` | `/datasets/{id}/preparations/apply` | Store a plan as a new version (idempotent) |
 | `GET` | `/datasets/{id}/versions` | Ancestor version chain, oldest first |
-| `POST` | `/datasets/{id}/analysis/validate` | Validate a plan against a dataset without executing it |
+| `POST` | `/datasets/{id}/analysis/validate` | Validate a single plan against a dataset without executing it |
+| `POST` | `/datasets/{id}/analysis/pipeline/validate` | Validate a bounded pipeline against a dataset without executing it |
+| `POST` | `/datasets/{id}/analysis/pipeline` | Run one bounded multi-step analysis pipeline |
 | `POST` | `/datasets/{id}/analysis` | Run one explicit deterministic analysis plan |
 | `POST` | `/datasets/{id}/plan` | Ask a question; returns a validated plan (AI only, never executes) |
 | `POST` | `/datasets/{id}/ask` | Plan, execute, and explain a question (AI only) |
@@ -258,6 +260,9 @@ return `409 preparation_conflict`.
 | `count_rows` | — | `row_count` |
 | `count_distinct` | `column` | `count_distinct_<column>` |
 | `sum` / `average` / `median` | `column` (numeric) | `<operation>_<column>` |
+| `stddev` / `variance` | `column` (numeric), optional `sample` | `<operation>_<column>` |
+| `percentile` | `column` (numeric), `percentile` 0–100 | `percentile_<column>` |
+| `correlation` | `column` and `second_column` (numeric, distinct) | `correlation_<column>_<second_column>` |
 | `min` / `max` | `column` (numeric or date) | `<operation>_<column>` |
 | `group_by` | `group_by` and/or `date_grouping`, plus `aggregations` | one row per group |
 | `top_n` | same as `group_by`; ranks by the first aggregate when `sort` is omitted | one row per group, truncated |
@@ -270,6 +275,28 @@ Aggregate functions: `count`, `count_distinct`, `sum`, `average`, `median`,
 Date filters accept naive ISO-8601 only. Date grouping granularities: `day`,
 `week`, `month`, `quarter`, `year`. Plan limits: result `limit` 1–1000,
 `group_by` 3, `aggregations` 8, `filters` 10, `sort` 3, list values 50.
+
+Statistical semantics: `stddev` and `variance` default to sample semantics
+(`n - 1`, `sample: true`); `sample: false` selects population semantics (`n`).
+Null and non-finite inputs are ignored. Sample operations require at least two
+non-null numeric values and population operations at least one; insufficient
+data returns `null`, while constant data returns `0`. `percentile` uses
+continuous linear interpolation over non-null numeric values with `percentile`
+inclusive in `[0, 100]`; no values returns `null`. `correlation` is Pearson
+correlation over pairwise non-null numeric rows, requiring at least two rows and
+non-zero variance in both columns; otherwise it returns `null`. No p-values,
+significance tests, forecasting, or causal claims are produced.
+
+Pipelines are bounded sequences of 1–8 steps sent to
+`POST /datasets/{id}/analysis/pipeline` (or validated without execution at
+`POST /datasets/{id}/analysis/pipeline/validate`). Each step has an `id`, an `input`
+of `dataset` or an earlier step id, and one single-step `plan`; forward
+references, cycles, duplicate ids, and the reserved id `dataset` are rejected.
+Each step is validated against its input schema before execution, and a later
+step can use only the output columns of its declared input. A step's bounded
+output (respecting its `limit`) is what downstream steps receive. Pipeline
+responses include every step's rows, execution metadata, evidence, limitations,
+and output columns, plus pipeline-level evidence and provenance.
 
 The `/ask` response is an answered envelope (verified explanation, deterministic
 analysis, value-free plan summary) or an explicit unsupported envelope with one

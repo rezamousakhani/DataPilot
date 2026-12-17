@@ -213,6 +213,8 @@ def _columns_used(plan: AnalysisPlan) -> tuple[str, ...]:
         add(condition.column)
     if plan.column is not None:
         add(plan.column)
+    if plan.second_column is not None:
+        add(plan.second_column)
     for name in plan.group_by:
         add(name)
     if plan.date_grouping is not None:
@@ -350,8 +352,39 @@ def _compile_single_value(
     where_sql: str,
     where_parameters: tuple[Any, ...],
 ) -> CompiledQuery:
-    alias = aggregation_alias(plan.operation, plan.column)
-    expression = _aggregate_expression(plan.operation, plan.column)
+    alias = aggregation_alias(
+        plan.operation, plan.column, plan.second_column
+    )
+    parameters = where_parameters
+    if plan.operation in {"stddev", "variance"}:
+        if plan.column is None:
+            raise InvalidAnalysisPlanError(
+                f"operation '{plan.operation}' requires a column"
+            )
+        prefix = "stddev" if plan.operation == "stddev" else "var"
+        suffix = "samp" if plan.sample is not False else "pop"
+        expression = f"{prefix}_{suffix}({quote_identifier(plan.column)})"
+    elif plan.operation == "percentile":
+        if plan.column is None or plan.percentile is None:
+            raise InvalidAnalysisPlanError(
+                "operation 'percentile' requires a column and percentile"
+            )
+        expression = (
+            f"CAST(quantile_cont({quote_identifier(plan.column)}, ?) AS DOUBLE)"
+        )
+        # The SELECT placeholder precedes WHERE placeholders in SQL order.
+        parameters = (float(plan.percentile) / 100.0, *where_parameters)
+    elif plan.operation == "correlation":
+        if plan.column is None or plan.second_column is None:
+            raise InvalidAnalysisPlanError(
+                "operation 'correlation' requires two columns"
+            )
+        expression = (
+            f"CORR({quote_identifier(plan.column)}, "
+            f"{quote_identifier(plan.second_column)})"
+        )
+    else:
+        expression = _aggregate_expression(plan.operation, plan.column)
     # A scalar aggregate returns exactly one row, so no LIMIT is needed.
     sql = (
         f'SELECT {expression} AS {quote_identifier(alias)} '
@@ -359,7 +392,7 @@ def _compile_single_value(
     )
     return CompiledQuery(
         sql=sql,
-        parameters=where_parameters,
+        parameters=parameters,
         where_sql=where_sql,
         where_parameters=where_parameters,
         output_columns=output_column_names(plan),

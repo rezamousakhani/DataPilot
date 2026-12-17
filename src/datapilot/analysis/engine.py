@@ -55,6 +55,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any, Sequence
 
 import duckdb
@@ -68,11 +69,21 @@ from pandas.api.types import (
 )
 
 from datapilot.analysis.compiler import CompiledQuery, compile_plan
+from datapilot.analysis.pipeline import (
+    AnalysisPipeline,
+    DATASET_SOURCE,
+    PipelineStep,
+    ValidatedPipelineStep,
+    validate_pipeline,
+)
 from datapilot.analysis.plan import AnalysisPlan
 from datapilot.analysis.results import (
+    AnalysisPipelineResult,
     AnalysisResult,
     AppliedFilter,
     ExecutionMetadata,
+    PipelineExecutionMetadata,
+    PipelineStepResult,
 )
 from datapilot.analysis.validation import ColumnInfo, describe_columns, validate_plan
 from datapilot.core.errors import (
@@ -382,10 +393,206 @@ class _AnalysisJob:
                 return int(value) if value is not None else 0
 
         statement = f"SELECT COUNT(*) FROM dataset{self._compiled.where_sql}"
-        row = connection.execute(
+        # Consume the complete result: ``fetchone()`` leaves an unfinished
+        # result on the shared DuckDB connection, which would make any later
+        # statement on that connection fail with a resource-in-use error.
+        rows = connection.execute(
             statement, list(self._compiled.where_parameters)
-        ).fetchone()
-        return int(row[0]) if row and row[0] is not None else 0
+        ).fetchall()
+        if not rows:
+            return 0
+        value = rows[0][0]
+        return int(value) if value is not None else 0
+
+
+@dataclass(frozen=True, slots=True)
+class _CompiledPipelineStep:
+    """One validated pipeline step plus its compiled statement."""
+
+    validated: ValidatedPipelineStep
+    compiled: CompiledQuery
+
+
+class _PipelineJob:
+    """One pipeline bound to one DuckDB connection and one worker thread.
+
+    Every step runs on the same connection and the same concurrency-slot lease.
+    A step's bounded output becomes the next step's ``dataset`` relation; a
+    truncated step passes only its returned rows downstream.
+    """
+
+    def __init__(
+        self,
+        engine: "AnalysisEngine",
+        prepared: pd.DataFrame,
+        steps: tuple[_CompiledPipelineStep, ...],
+        lease: _SlotLease | None = None,
+    ) -> None:
+        self._engine = engine
+        self._prepared = prepared
+        self._steps = steps
+        self._lease = lease
+        self._connection: duckdb.DuckDBPyConnection | None = None
+        self._results: list[PipelineStepResult] = []
+        self._error: BaseException | None = None
+        self._closed = threading.Event()
+
+    @property
+    def results(self) -> tuple[PipelineStepResult, ...]:
+        if not self._results:
+            raise AnalysisExecutionError("The pipeline produced no result.")
+        return tuple(self._results)
+
+    @property
+    def connection_closed(self) -> bool:
+        return self._closed.is_set()
+
+    @property
+    def slot_released(self) -> bool:
+        return self._lease is None or self._lease.released
+
+    def interrupt(self) -> None:
+        connection = self._connection
+        if connection is None:
+            return
+        try:
+            connection.interrupt()
+        except Exception:
+            logger.warning("Analysis connection could not be interrupted.")
+
+    def abandon(self) -> None:
+        if self._lease is not None:
+            self._lease.release()
+
+    def run(self) -> None:
+        connection: duckdb.DuckDBPyConnection | None = None
+        try:
+            connection = self._engine._connect()
+            self._connection = connection
+            frames: dict[str, pd.DataFrame] = {"dataset": self._prepared}
+            for item in self._steps:
+                step = item.validated.step
+                compiled = item.compiled
+                input_frame = frames.get(step.input)
+                if input_frame is None:  # pragma: no cover - validated earlier
+                    raise AnalysisExecutionError(
+                        "A pipeline step referenced an unavailable input."
+                    )
+                connection.register("dataset", input_frame)
+                step_started = time.perf_counter()
+                raw_frame = _fetch_statement(
+                    connection, compiled.sql, compiled.parameters
+                )
+                source_rows = int(len(input_frame.index))
+                matched = self._matching_rows(
+                    connection, compiled, step.plan, raw_frame, source_rows
+                )
+                if compiled.shape == "missing":
+                    rows, truncated = _materialize_missing(
+                        raw_frame, compiled, step.plan.limit
+                    )
+                    next_source = pd.DataFrame(
+                        rows, columns=list(compiled.output_columns)
+                    )
+                else:
+                    rows, truncated = _materialize(
+                        raw_frame, compiled, step.plan.limit
+                    )
+                    next_source = raw_frame.iloc[: step.plan.limit]
+                next_frame = prepare_frame(
+                    next_source, item.validated.output_columns
+                )
+                frames[step.id] = next_frame
+                step_duration_ms = (
+                    time.perf_counter() - step_started
+                ) * 1000.0
+                self._results.append(
+                    PipelineStepResult(
+                        step_id=step.id,
+                        input=step.input,
+                        operation=step.plan.operation,
+                        output_columns=list(compiled.output_columns),
+                        columns_used=list(compiled.columns_used),
+                        group_by=list(step.plan.group_by),
+                        date_grouping=step.plan.date_grouping,
+                        filters_applied=[
+                            AppliedFilter(
+                                column=condition.column,
+                                operator=condition.operator,
+                            )
+                            for condition in step.plan.filters
+                        ],
+                        source_row_count=source_rows,
+                        matched_row_count=matched,
+                        result_row_count=len(rows),
+                        rows=rows,
+                        execution=ExecutionMetadata(
+                            duration_ms=round(step_duration_ms, 3),
+                            sql=compiled.sql,
+                            parameter_count=len(compiled.parameters),
+                            row_limit=step.plan.limit,
+                            truncated=truncated,
+                        ),
+                        evidence=_build_evidence(
+                            step.plan,
+                            compiled,
+                            source_rows,
+                            matched,
+                            truncated,
+                            input_source=step.input,
+                        ),
+                        limitations=_build_limitations(
+                            step.plan, matched, truncated
+                        ),
+                    )
+                )
+        except BaseException as exc:  # noqa: BLE001 - forwarded to the caller
+            self._error = exc
+        finally:
+            self._connection = None
+            if connection is not None:
+                try:
+                    connection.close()
+                except Exception:  # pragma: no cover - defensive
+                    logger.warning("Analysis connection did not close cleanly.")
+            self._closed.set()
+            if self._lease is not None:
+                self._lease.release()
+
+    def raise_if_failed(self) -> None:
+        error = self._error
+        if error is None:
+            return
+        if isinstance(error, DataPilotError):
+            raise error
+        logger.warning("Analysis pipeline failed: %s", type(error).__name__)
+        raise AnalysisExecutionError(
+            "The analysis pipeline could not be executed."
+        ) from error
+
+    def _matching_rows(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        compiled: CompiledQuery,
+        plan: AnalysisPlan,
+        result_frame: pd.DataFrame,
+        source_rows: int,
+    ) -> int:
+        if not compiled.where_sql:
+            return source_rows
+        if plan.operation == "count_rows" and len(result_frame.index) == 1:
+            value = result_frame.iloc[0, 0]
+            return int(value) if value is not None else 0
+        statement = f"SELECT COUNT(*) FROM dataset{compiled.where_sql}"
+        # Consume the complete result before the next step reuses this
+        # connection; an unfinished result blocks ``register`` and ``execute``.
+        rows = connection.execute(
+            statement, list(compiled.where_parameters)
+        ).fetchall()
+        if not rows:
+            return 0
+        value = rows[0][0]
+        return int(value) if value is not None else 0
 
 
 class AnalysisEngine:
@@ -470,6 +677,80 @@ class AnalysisEngine:
             limitations=_build_limitations(plan, matched_rows, truncated),
         )
 
+    def execute_pipeline(
+        self,
+        dataset_id: str,
+        frame: pd.DataFrame,
+        pipeline: AnalysisPipeline,
+    ) -> AnalysisPipelineResult:
+        """Validate and execute one bounded multi-step analysis pipeline."""
+
+        started = time.perf_counter()
+        deadline = time.monotonic() + self._timeout_seconds
+
+        columns = describe_columns(frame)
+        validated = validate_pipeline(pipeline, columns)
+        compiled_steps = tuple(
+            _CompiledPipelineStep(
+                validated=item,
+                compiled=compile_plan(item.step.plan, item.input_columns),
+            )
+            for item in validated
+        )
+
+        lease = self._acquire_slot()
+        handed_off = False
+        try:
+            prepared = prepare_frame(frame, columns)
+            dataset_row_count = int(len(prepared.index))
+            job = _PipelineJob(self, prepared, compiled_steps, lease)
+            handed_off = True
+            self._drive(job, deadline)
+            steps = job.results
+        finally:
+            if not handed_off:
+                lease.release()
+
+        duration_ms = (time.perf_counter() - started) * 1000.0
+        truncated = any(step.execution.truncated for step in steps)
+        evidence = [
+            f"The pipeline executed {len(steps)} sequential step(s) over the "
+            "stored dataset snapshot.",
+            f"The stored dataset snapshot contains {dataset_row_count} row(s).",
+        ]
+        for index, step in enumerate(steps, start=1):
+            evidence.append(
+                f"Step {index} '{step.step_id}' ({step.operation}) read "
+                f"'{step.input}' ({step.source_row_count} row(s)) and produced "
+                f"{step.result_row_count} row(s)."
+            )
+        limitations = [
+            "Pipeline steps execute deterministically in order; each step "
+            "receives only the bounded output of its declared input.",
+            "Rows beyond an intermediate step's limit are not passed "
+            "downstream.",
+        ]
+        if truncated:
+            limitations.append(
+                "At least one step was truncated by its row limit, so later "
+                "steps did not see rows beyond that limit."
+            )
+        return AnalysisPipelineResult(
+            dataset_id=dataset_id,
+            pipeline_version=pipeline.version,
+            final_step_id=steps[-1].step_id,
+            final_output_columns=list(steps[-1].output_columns),
+            steps=list(steps),
+            dataset_row_count=dataset_row_count,
+            evidence=evidence,
+            limitations=limitations,
+            execution=PipelineExecutionMetadata(
+                duration_ms=round(duration_ms, 3),
+                step_count=len(steps),
+                truncated=truncated,
+            ),
+        )
+
     def _acquire_slot(self) -> _SlotLease:
         if not self._slots.acquire(blocking=False):
             raise AnalysisCapacityError(
@@ -478,7 +759,7 @@ class AnalysisEngine:
             )
         return _SlotLease(self._slots)
 
-    def _drive(self, job: _AnalysisJob, deadline: float) -> None:
+    def _drive(self, job: _AnalysisJob | _PipelineJob, deadline: float) -> None:
         """Run the job on a worker thread under one overall deadline.
 
         The caller never releases the job's slot. Either the worker starts and
@@ -661,8 +942,14 @@ def _build_evidence(
     source_rows: int,
     matched_rows: int,
     truncated: bool,
+    *,
+    input_source: str = DATASET_SOURCE,
 ) -> list[str]:
-    evidence = [f"The stored dataset snapshot contains {source_rows} rows."]
+    if input_source == DATASET_SOURCE:
+        input_label = "The stored dataset snapshot"
+    else:
+        input_label = f"The input from step '{input_source}'"
+    evidence = [f"{input_label} contains {source_rows} rows."]
 
     if plan.filters:
         evidence.append(
@@ -680,6 +967,25 @@ def _build_evidence(
         label = _SQL_FUNCTION_LABELS[plan.operation]
         evidence.append(
             f'{label} was evaluated over column "{plan.column}".'
+        )
+    elif plan.operation in {"stddev", "variance"}:
+        semantics = "sample" if plan.sample is not False else "population"
+        evidence.append(
+            f'{plan.operation.upper()} was evaluated over column '
+            f'"{plan.column}" with {semantics} denominator; null inputs were '
+            "ignored."
+        )
+    elif plan.operation == "percentile":
+        evidence.append(
+            f'Percentile {plan.percentile} was evaluated over column '
+            f'"{plan.column}" using continuous linear interpolation; null '
+            "inputs were ignored."
+        )
+    elif plan.operation == "correlation":
+        evidence.append(
+            f'Pearson correlation was evaluated between columns '
+            f'"{plan.column}" and "{plan.second_column}" over pairwise '
+            "non-null rows."
         )
     elif plan.operation in {"group_by", "top_n"}:
         evidence.append(
@@ -727,6 +1033,27 @@ def _build_limitations(
         "No forecasting, imputation, outlier removal, or statistical "
         "inference is performed.",
     ]
+    if plan.operation in {"stddev", "variance"}:
+        is_sample = plan.sample is not False
+        minimum = 2 if is_sample else 1
+        limitations.append(
+            f"{'Sample' if is_sample else 'Population'} {plan.operation} "
+            f"requires at least {minimum} non-null numeric value(s); with "
+            "insufficient data the result is null, and constant data yields 0."
+        )
+    if plan.operation == "percentile":
+        limitations.append(
+            "The percentile uses continuous linear interpolation and requires "
+            "at least one non-null numeric value; with no values the result "
+            "is null."
+        )
+    if plan.operation == "correlation":
+        limitations.append(
+            "Pearson correlation requires at least two pairwise non-null rows "
+            "and non-zero variance in both columns; otherwise the result is "
+            "null. No p-values, significance tests, or causal claims are "
+            "produced."
+        )
     if plan.operation == "missing_values":
         limitations.append(
             "Missing values are counted as null cells; empty strings are not "

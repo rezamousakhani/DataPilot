@@ -38,6 +38,10 @@ AnalysisOperation: TypeAlias = Literal[
     "sum",
     "average",
     "median",
+    "stddev",
+    "variance",
+    "percentile",
+    "correlation",
     "min",
     "max",
     "group_by",
@@ -81,6 +85,7 @@ MAX_SORT_COLUMNS = 3
 MAX_FILTER_LIST_VALUES = 50
 MAX_RESULT_ROWS = 1_000
 DEFAULT_RESULT_ROWS = 100
+MAX_PIPELINE_STEPS = 8
 
 #: Largest integer magnitude accepted in a filter.
 #:
@@ -101,14 +106,31 @@ SINGLE_VALUE_OPERATIONS: frozenset[str] = frozenset(
         "sum",
         "average",
         "median",
+        "stddev",
+        "variance",
+        "percentile",
+        "correlation",
         "min",
         "max",
     }
 )
 #: Single-value operations that must name a metric column.
 COLUMN_REQUIRED_OPERATIONS: frozenset[str] = frozenset(
-    {"count_distinct", "sum", "average", "median", "min", "max"}
+    {
+        "count_distinct",
+        "sum",
+        "average",
+        "median",
+        "stddev",
+        "variance",
+        "percentile",
+        "correlation",
+        "min",
+        "max",
+    }
 )
+#: Operations that accept the sample/population switch.
+SAMPLE_SWITCH_OPERATIONS: frozenset[str] = frozenset({"stddev", "variance"})
 #: Operations that aggregate per group.
 GROUPED_OPERATIONS: frozenset[str] = frozenset({"group_by", "top_n"})
 
@@ -300,6 +322,9 @@ class AnalysisPlan(BaseModel):
 
     operation: AnalysisOperation
     column: ColumnName | None = None
+    second_column: ColumnName | None = None
+    sample: bool | None = None
+    percentile: float | None = None
     aggregations: list[Aggregation] = Field(
         default_factory=list, max_length=MAX_AGGREGATIONS
     )
@@ -311,6 +336,38 @@ class AnalysisPlan(BaseModel):
 
     @model_validator(mode="after")
     def check_operation_shape(self) -> AnalysisPlan:
+        if (
+            self.operation not in SAMPLE_SWITCH_OPERATIONS
+            and self.sample is not None
+        ):
+            raise ValueError(
+                f"operation '{self.operation}' does not accept a sample switch"
+            )
+
+        if self.operation == "percentile":
+            if self.percentile is None:
+                raise ValueError("operation 'percentile' requires a percentile")
+            if not math.isfinite(self.percentile) or not 0.0 <= self.percentile <= 100.0:
+                raise ValueError("percentile must be a finite number from 0 to 100")
+            if self.second_column is not None:
+                raise ValueError("operation 'percentile' does not accept second_column")
+        else:
+            if self.percentile is not None:
+                raise ValueError(
+                    f"operation '{self.operation}' does not accept a percentile"
+                )
+            if self.operation == "correlation":
+                if self.second_column is None:
+                    raise ValueError("operation 'correlation' requires second_column")
+                if self.second_column == self.column:
+                    raise ValueError(
+                        "operation 'correlation' requires two different columns"
+                    )
+            elif self.second_column is not None:
+                raise ValueError(
+                    f"operation '{self.operation}' does not accept second_column"
+                )
+
         if len(set(self.group_by)) != len(self.group_by):
             raise ValueError("group_by must not repeat a column")
 
@@ -382,11 +439,17 @@ class AnalysisPlan(BaseModel):
             raise ValueError(f"operation '{self.operation}' does not accept sort")
 
 
-def aggregation_alias(function: str, column: str | None) -> str:
-    """Return the deterministic output name for one aggregate."""
+def aggregation_alias(
+    function: str,
+    column: str | None,
+    second_column: str | None = None,
+) -> str:
+    """Return the deterministic output name for one aggregate or statistic."""
 
     if function == "count" and column is None:
         return "count"
+    if function == "correlation":
+        return f"correlation_{column}_{second_column}"
     return f"{function}_{column}"
 
 
@@ -404,7 +467,11 @@ def output_column_names(plan: AnalysisPlan) -> tuple[str, ...]:
     if plan.operation == "count_rows":
         return ("row_count",)
     if plan.operation in SINGLE_VALUE_OPERATIONS:
-        return (aggregation_alias(plan.operation, plan.column),)
+        return (
+            aggregation_alias(
+                plan.operation, plan.column, plan.second_column
+            ),
+        )
 
     names: list[str] = list(plan.group_by)
     if plan.date_grouping is not None:

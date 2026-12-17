@@ -843,3 +843,279 @@ def test_explanation_initialization_failure_closes_shared_provider(
     assert len(instances) == 1
     assert instances[0].closed == 1
 
+
+def test_ask_supports_a_validated_pipeline_plan(tmp_path, monkeypatch):
+    pipeline_plan = json.dumps(
+        {
+            "status": "planned",
+            "plan": {
+                "version": 1,
+                "steps": [
+                    {
+                        "id": "counts",
+                        "input": "dataset",
+                        "plan": {"operation": "count_rows"},
+                    },
+                    {
+                        "id": "spread",
+                        "input": "dataset",
+                        "plan": {"operation": "stddev", "column": "amount"},
+                    },
+                ],
+            },
+        }
+    )
+    app, _ = app_for(tmp_path, monkeypatch, pipeline_plan, COUNT_CLAIM)
+    with TestClient(app) as client:
+        response = ask(client, upload(client))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "answered"
+    assert body["plan"]["operation"] == "pipeline"
+    assert [step["step_id"] for step in body["plan"]["steps"]] == [
+        "counts",
+        "spread",
+    ]
+    assert body["analysis"]["operation"] == "stddev"
+    assert any("pipeline executed" in item for item in body["analysis"]["evidence"])
+
+
+
+def test_ask_dependent_pipeline_fallback_labels_intermediate_input_counts(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline_plan = json.dumps(
+        {
+            "status": "planned",
+            "plan": {
+                "version": 1,
+                "steps": [
+                    {
+                        "id": "grouped",
+                        "input": "dataset",
+                        "plan": {
+                            "operation": "group_by",
+                            "group_by": ["region"],
+                            "aggregations": [
+                                {"function": "sum", "column": "amount"}
+                            ],
+                        },
+                    },
+                    {
+                        "id": "median",
+                        "input": "grouped",
+                        "plan": {
+                            "operation": "percentile",
+                            "column": "sum_amount",
+                            "percentile": 50.0,
+                        },
+                    },
+                ],
+            },
+        }
+    )
+    # An unusable explanation draft forces the deterministic fallback.
+    app, instances = app_for(
+        tmp_path, monkeypatch, pipeline_plan, "not json"
+    )
+    with TestClient(app) as client:
+        response = ask(client, upload(client))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "answered"
+    assert body["explanation"]["source"] == "deterministic_fallback"
+    assert body["analysis"]["source_row_count"] == 3
+    text = body["explanation"]["text"]
+    assert "input rows from step 'grouped'" in text
+    assert "The stored dataset contains 6 rows." in text
+    assert "stored rows" not in text
+    assert any(
+        "The stored dataset snapshot contains 6 row(s)." in item
+        for item in body["analysis"]["evidence"]
+    )
+    assert any(
+        "The input from step 'grouped' contains 3 rows." in item
+        for item in body["analysis"]["evidence"]
+    )
+    # The explanation payload labels the intermediate counts for the model.
+    user = instances[0].calls[1]["user"]
+    assert '"input_source":"grouped"' in user
+    assert '"dataset_row_count":6' in user
+    assert '"source_row_count":3' in user
+
+
+def test_ask_dependent_pipeline_count_claim_uses_step_wording(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline_plan = json.dumps(
+        {
+            "status": "planned",
+            "plan": {
+                "version": 1,
+                "steps": [
+                    {
+                        "id": "grouped",
+                        "input": "dataset",
+                        "plan": {
+                            "operation": "group_by",
+                            "group_by": ["region"],
+                            "aggregations": [
+                                {"function": "sum", "column": "amount"}
+                            ],
+                        },
+                    },
+                    {
+                        "id": "median",
+                        "input": "grouped",
+                        "plan": {
+                            "operation": "percentile",
+                            "column": "sum_amount",
+                            "percentile": 50.0,
+                        },
+                    },
+                ],
+            },
+        }
+    )
+    app, _instances = app_for(
+        tmp_path, monkeypatch, pipeline_plan, COUNT_CLAIM
+    )
+    with TestClient(app) as client:
+        response = ask(client, upload(client))
+
+    assert response.status_code == 200
+    explanation = response.json()["explanation"]
+    assert explanation["source"] == "ai_assisted"
+    assert explanation["text"] == (
+        "Analysis result:\n"
+        "The input from step 'grouped' contains 3 rows."
+    )
+    assert "stored dataset" not in explanation["text"]
+
+
+def test_plan_endpoint_returns_a_validated_pipeline(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline_plan = json.dumps(
+        {
+            "status": "planned",
+            "plan": {
+                "version": 1,
+                "steps": [
+                    {
+                        "id": "grouped",
+                        "input": "dataset",
+                        "plan": {
+                            "operation": "group_by",
+                            "group_by": ["region"],
+                            "aggregations": [
+                                {"function": "sum", "column": "amount"}
+                            ],
+                        },
+                    },
+                    {
+                        "id": "median",
+                        "input": "grouped",
+                        "plan": {
+                            "operation": "percentile",
+                            "column": "sum_amount",
+                            "percentile": 50.0,
+                        },
+                    },
+                ],
+            },
+        }
+    )
+    app, instances = app_for(tmp_path, monkeypatch, pipeline_plan)
+    with TestClient(app) as client:
+        response = client.post(
+            f"/datasets/{upload(client)}/plan",
+            json={"question": "Median of regional totals?"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "planned"
+    assert body["plan"]["version"] == 1
+    assert [step["id"] for step in body["plan"]["steps"]] == [
+        "grouped",
+        "median",
+    ]
+    assert body["plan"]["steps"][1]["input"] == "grouped"
+    assert set(body) == {"status", "plan"}
+    assert len(instances[0].calls) == 1
+
+
+@pytest.mark.parametrize(
+    "pipeline",
+    [
+        {
+            "version": 1,
+            "steps": [
+                {
+                    "id": "first",
+                    "input": "future",
+                    "plan": {"operation": "count_rows"},
+                }
+            ],
+        },
+        {
+            "version": 1,
+            "steps": [
+                {
+                    "id": "same",
+                    "input": "dataset",
+                    "plan": {"operation": "count_rows"},
+                },
+                {
+                    "id": "same",
+                    "input": "dataset",
+                    "plan": {"operation": "count_rows"},
+                },
+            ],
+        },
+        {
+            "version": 1,
+            "steps": [
+                {
+                    "id": "dataset",
+                    "input": "dataset",
+                    "plan": {"operation": "count_rows"},
+                }
+            ],
+        },
+        {
+            "version": 1,
+            "steps": [
+                {
+                    "id": f"s{index}",
+                    "input": "dataset",
+                    "plan": {"operation": "count_rows"},
+                }
+                for index in range(9)
+            ],
+        },
+    ],
+    ids=["forward_reference", "duplicate_id", "reserved_id", "too_many_steps"],
+)
+def test_invalid_ai_pipeline_shape_is_rejected_before_execution(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, pipeline: dict
+) -> None:
+    content = json.dumps({"status": "planned", "plan": pipeline})
+    app, _instances = app_for(tmp_path, monkeypatch, content)
+    executed: list[Any] = []
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        executed.append((args, kwargs))
+        raise AssertionError("the engine must not run for an invalid pipeline")
+
+    monkeypatch.setattr(AnalysisEngine, "execute_pipeline", forbidden)
+
+    with TestClient(app) as client:
+        response = ask(client, upload(client))
+
+    assert response.status_code == 502
+    assert response.json()["error"] == "ai_response_invalid"
+    assert executed == []

@@ -27,7 +27,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from datapilot.analysis.plan import GROUPED_OPERATIONS, MAX_RESULT_ROWS, DateGrouping
+from datapilot.analysis.plan import (
+    GROUPED_OPERATIONS,
+    MAX_PIPELINE_STEPS,
+    MAX_RESULT_ROWS,
+    DateGrouping,
+)
 
 
 def _is_json_safe(value: Any) -> bool:
@@ -94,6 +99,13 @@ class AnalysisResult(BaseModel):
     execution: ExecutionMetadata
     evidence: list[str]
     limitations: list[str]
+    #: Where the analysed rows came from. ``"dataset"`` means the stored
+    #: dataset snapshot; any other value names the pipeline step whose bounded
+    #: output was this result's input. Excluded from serialization so the
+    #: single-step ``/analysis`` response shape is unchanged.
+    input_source: str = Field(default="dataset", max_length=32, exclude=True)
+    #: Stored dataset row count when ``input_source`` names a pipeline step.
+    dataset_row_count: int | None = Field(default=None, ge=0, exclude=True)
 
     @field_validator("rows")
     @classmethod
@@ -140,3 +152,158 @@ class AnalysisResult(BaseModel):
                 "a truncated result must return exactly row_limit rows"
             )
         return self
+
+
+class PipelineExecutionMetadata(BaseModel):
+    """How the complete pipeline was produced, without exposing parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    engine: Literal["duckdb"] = "duckdb"
+    duration_ms: float = Field(ge=0)
+    step_count: int = Field(ge=1, le=MAX_PIPELINE_STEPS)
+    truncated: bool
+
+    @field_validator("duration_ms")
+    @classmethod
+    def require_finite_duration(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("duration_ms must be a finite number")
+        return value
+
+
+class PipelineStepResult(BaseModel):
+    """One deterministic step result, with its own provenance and limits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step_id: str
+    input: str
+    operation: str
+    output_columns: list[str]
+    columns_used: list[str]
+    group_by: list[str]
+    date_grouping: DateGrouping | None
+    filters_applied: list[AppliedFilter]
+    #: Rows in this step's declared input: the stored dataset when ``input`` is
+    #: ``"dataset"``, otherwise the bounded output of the referenced step.
+    source_row_count: int = Field(ge=0)
+    matched_row_count: int = Field(ge=0)
+    result_row_count: int = Field(ge=0)
+    rows: list[dict[str, Any]]
+    execution: ExecutionMetadata
+    evidence: list[str]
+    limitations: list[str]
+
+    @field_validator("rows")
+    @classmethod
+    def require_json_safe_rows(
+        cls, rows: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        for row in rows:
+            for key, value in row.items():
+                if not isinstance(key, str):
+                    raise ValueError("row keys must be strings")
+                if not _is_json_safe(value):
+                    raise ValueError(
+                        "row values must be JSON-safe scalars, not "
+                        f"{type(value).__name__}"
+                    )
+        return rows
+
+    @model_validator(mode="after")
+    def check_row_count_invariants(self) -> PipelineStepResult:
+        if self.result_row_count != len(self.rows):
+            raise ValueError(
+                "result_row_count must equal the number of returned rows"
+            )
+        if self.matched_row_count > self.source_row_count:
+            raise ValueError(
+                "matched_row_count cannot exceed source_row_count"
+            )
+        if self.result_row_count > self.execution.row_limit:
+            raise ValueError(
+                "result_row_count cannot exceed execution.row_limit"
+            )
+        if (
+            self.operation in GROUPED_OPERATIONS
+            and self.result_row_count > self.matched_row_count
+        ):
+            raise ValueError(
+                "a grouped result cannot contain more rows than matched rows"
+            )
+        if (
+            self.execution.truncated
+            and self.result_row_count != self.execution.row_limit
+        ):
+            raise ValueError(
+                "a truncated result must return exactly row_limit rows"
+            )
+        if set(self.output_columns) != {
+            key for row in self.rows for key in row
+        } and self.rows:
+            raise ValueError("rows must use the declared output columns")
+        return self
+
+
+class AnalysisPipelineResult(BaseModel):
+    """The complete deterministic outcome of one bounded pipeline."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_id: str
+    pipeline_version: int = Field(ge=1)
+    final_step_id: str
+    final_output_columns: list[str]
+    steps: list[PipelineStepResult] = Field(
+        min_length=1, max_length=MAX_PIPELINE_STEPS
+    )
+    #: Rows in the original stored dataset snapshot, independent of any
+    #: intermediate step's row count.
+    dataset_row_count: int = Field(ge=0)
+    evidence: list[str]
+    limitations: list[str]
+    execution: PipelineExecutionMetadata
+
+    @model_validator(mode="after")
+    def check_pipeline_shape(self) -> AnalysisPipelineResult:
+        step_ids = [step.step_id for step in self.steps]
+        if len(set(step_ids)) != len(step_ids):
+            raise ValueError("pipeline step ids must be unique")
+        if self.final_step_id != step_ids[-1]:
+            raise ValueError("final_step_id must identify the last step")
+        if self.final_output_columns != self.steps[-1].output_columns:
+            raise ValueError(
+                "final_output_columns must match the final step output columns"
+            )
+        if self.execution.step_count != len(self.steps):
+            raise ValueError("execution.step_count must match the steps")
+        if self.execution.truncated != any(
+            step.execution.truncated for step in self.steps
+        ):
+            raise ValueError(
+                "pipeline truncation must reflect the step truncations"
+            )
+        return self
+
+    def final_analysis_result(self, dataset_id: str) -> AnalysisResult:
+        """Return the final step as a regular AnalysisResult for /ask."""
+
+        last = self.steps[-1]
+        return AnalysisResult(
+            dataset_id=dataset_id,
+            operation=last.operation,
+            columns_used=list(last.columns_used),
+            group_by=list(last.group_by),
+            date_grouping=last.date_grouping,
+            filters_applied=list(last.filters_applied),
+            source_row_count=last.source_row_count,
+            matched_row_count=last.matched_row_count,
+            result_row_count=last.result_row_count,
+            rows=[dict(row) for row in last.rows],
+            execution=last.execution,
+            evidence=[*self.evidence, *last.evidence],
+            limitations=[*self.limitations, *last.limitations],
+            input_source=last.input,
+            dataset_row_count=self.dataset_row_count,
+        )

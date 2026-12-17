@@ -18,11 +18,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from datapilot.analysis.pipeline import AnalysisPipeline
 from datapilot.analysis.plan import (
     Aggregation,
     AnalysisOperation,
     AnalysisPlan,
     ColumnName,
+    MAX_PIPELINE_STEPS,
     MAX_RESULT_ROWS,
     DateGrouping,
     SortSpec,
@@ -81,17 +83,16 @@ class AskAnalysis(BaseModel):
         )
 
 
-class AskPlan(BaseModel):
-    """Public plan summary; deliberately not an executable AnalysisPlan.
-
-    Filter values remain on the internal validated plan only. The /plan endpoint
-    still returns its full executable contract for backward compatibility.
-    """
+class AskStepPlan(BaseModel):
+    """Public summary of one single-step plan without bound filter values."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     operation: AnalysisOperation
     column: ColumnName | None
+    second_column: ColumnName | None = None
+    sample: bool | None = None
+    percentile: float | None = None
     aggregations: list[Aggregation]
     group_by: list[ColumnName]
     date_grouping: DateGrouping | None
@@ -100,12 +101,19 @@ class AskPlan(BaseModel):
     limit: int = Field(ge=1, le=MAX_RESULT_ROWS)
 
     @classmethod
-    def from_plan(cls, plan: AnalysisPlan) -> AskPlan:
+    def from_plan(cls, plan: AnalysisPlan) -> "AskStepPlan":
         """Allowlist the public fields without altering the executed plan."""
 
         return cls(
             operation=plan.operation,
             column=plan.column,
+            second_column=plan.second_column,
+            sample=(
+                plan.sample is not False
+                if plan.operation in {"stddev", "variance"}
+                else None
+            ),
+            percentile=plan.percentile,
             aggregations=list(plan.aggregations),
             group_by=list(plan.group_by),
             date_grouping=plan.date_grouping,
@@ -115,6 +123,81 @@ class AskPlan(BaseModel):
             ],
             sort=list(plan.sort),
             limit=plan.limit,
+        )
+
+
+class AskPipelineStep(BaseModel):
+    """Public summary of one pipeline step and its declared input."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    step_id: str
+    input: str
+    plan: AskStepPlan
+
+
+class AskPlan(AskStepPlan):
+    """Public plan summary; deliberately not an executable AnalysisPlan.
+
+    Filter values remain on the internal validated plan only. The /plan endpoint
+    still returns its full executable contract for backward compatibility. A
+    pipeline is represented with operation ``pipeline`` and a list of step
+    summaries; single-step responses retain their existing shape.
+    """
+
+    operation: AnalysisOperation | Literal["pipeline"]
+    steps: list[AskPipelineStep] = Field(
+        default_factory=list, max_length=MAX_PIPELINE_STEPS
+    )
+    final_step_id: str | None = None
+
+    @classmethod
+    def from_plan(cls, plan: AnalysisPlan) -> "AskPlan":
+        return cls(
+            operation=plan.operation,
+            column=plan.column,
+            second_column=plan.second_column,
+            sample=(
+                plan.sample is not False
+                if plan.operation in {"stddev", "variance"}
+                else None
+            ),
+            percentile=plan.percentile,
+            aggregations=list(plan.aggregations),
+            group_by=list(plan.group_by),
+            date_grouping=plan.date_grouping,
+            filters=[
+                AppliedFilter(column=item.column, operator=item.operator)
+                for item in plan.filters
+            ],
+            sort=list(plan.sort),
+            limit=plan.limit,
+        )
+
+    @classmethod
+    def from_pipeline(cls, pipeline: AnalysisPipeline) -> "AskPlan":
+        final_step = pipeline.steps[-1]
+        return cls(
+            operation="pipeline",
+            column=None,
+            second_column=None,
+            sample=None,
+            percentile=None,
+            aggregations=[],
+            group_by=[],
+            date_grouping=None,
+            filters=[],
+            sort=[],
+            limit=final_step.plan.limit,
+            steps=[
+                AskPipelineStep(
+                    step_id=step.id,
+                    input=step.input,
+                    plan=AskStepPlan.from_plan(step.plan),
+                )
+                for step in pipeline.steps
+            ],
+            final_step_id=final_step.id,
         )
 
 
@@ -146,8 +229,10 @@ AskResponse = Annotated[
 __all__ = [
     "AskAnalysis",
     "AskAnswered",
+    "AskPipelineStep",
     "AskRequest",
     "AskPlan",
     "AskResponse",
+    "AskStepPlan",
     "AskUnsupported",
 ]

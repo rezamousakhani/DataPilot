@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from datapilot.ai.context import build_dataset_context
 from datapilot.ai.prompts import PLANNING_SYSTEM_PROMPT, build_planning_user_message
 from datapilot.ai.provider import ChatProvider
+from datapilot.analysis.pipeline import AnalysisPipeline, validate_pipeline
 from datapilot.analysis.validation import validate_plan
 from datapilot.core.errors import (
     AICapacityError,
@@ -130,7 +131,10 @@ class PlanningService:
             return envelope
 
         try:
-            validate_plan(envelope.plan, columns)
+            if isinstance(envelope.plan, AnalysisPipeline):
+                validate_pipeline(envelope.plan, columns)
+            else:
+                validate_plan(envelope.plan, columns)
         except InvalidAnalysisPlanError:
             raise AIUnusablePlanError(
                 "The generated plan is not valid for this dataset."

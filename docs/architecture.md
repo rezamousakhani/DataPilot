@@ -108,6 +108,12 @@ SQL three-valued logic is preserved and documented rather than hidden:
 | `contains` / `starts_with` | no |
 | `is_null` / `is_not_null` | by definition |
 
+### Statistical semantics and bounded pipelines
+
+`stddev` and `variance` use sample semantics by default (`sample: true`, denominator `n - 1`); `sample: false` selects population semantics (denominator `n`). Null and non-finite numeric inputs are ignored. Sample operations require at least two non-null values and population operations at least one; insufficient data returns `null`, and constant data returns `0`. `percentile` is continuous linear interpolation over non-null numeric values with `percentile` in `[0, 100]`; no values returns `null`. `correlation` is Pearson correlation over pairwise non-null rows, requiring at least two rows and non-zero variance in both columns; otherwise it returns `null`. No inferential statistics, p-values, significance tests, forecasting, or causal claims are produced.
+
+`analysis/pipeline.py` defines a bounded sequence of 1–8 `PipelineStep` values. Each step has a unique lowercase id, an `input` of `dataset` or an earlier step id, and one existing `AnalysisPlan`. Shape validation rejects forward references, self-references, cycles, duplicate ids, reserved `dataset` ids, and excessive step counts before execution. Dataset-aware `validate_pipeline` walks steps in order, validates each plan against its declared input schema, derives the exact output schema with `validation.output_columns_for_plan`, and only then compiles and executes the sequence. The engine runs all steps on one worker connection and one concurrency lease under one deadline; each step's bounded output (its `limit`) becomes the next step's relation. No SQL, Python, expression tree, or free-form dependency is accepted. Pipeline results include per-step rows, execution metadata, evidence, limitations, and output columns, plus pipeline-level evidence and provenance.
+
 ### Execution guarantees
 
 - A fresh in-memory DuckDB connection per analysis.
@@ -152,7 +158,7 @@ POST /datasets/{id}/ask {question}
   → AskAnswered with value-free AskPlan/AskAnalysis      API adapter
 ```
 
-`/plan` stops after planning and returns the existing full executable plan (including filter values), or an enumerated unsupported outcome. `/analysis` accepts an explicit plan and retains the Phase 3 `AnalysisResult` response, including compiler SQL with placeholders. `/ask` returns an answered or unsupported discriminated union. Its plan summary removes filter values; its analysis omits dataset ID and execution internals. Neither AI route accepts SQL/code or adds an engine. Blocking provider, storage, and execution calls run off the event loop.
+`/plan` stops after planning and returns the full executable plan or bounded pipeline (including filter values), or an enumerated unsupported outcome. `/analysis` remains the single-plan endpoint and retains the Phase 3 `AnalysisResult` response, including compiler SQL with placeholders; `/analysis/pipeline` accepts pipelines and returns `AnalysisPipelineResult` with per-step provenance. `/analysis/validate` validates a single plan without executing it; `/analysis/pipeline/validate` does the same for pipelines. `/ask` returns an answered or unsupported discriminated union. Its plan summary removes filter values and represents a pipeline as `operation: "pipeline"` with step summaries; its analysis is the final step projected to `AskAnalysis` with pipeline provenance in evidence and limitations, and it omits dataset ID and execution internals. Neither AI route accepts SQL/code or adds an engine. Blocking provider, storage, and execution calls run off the event loop.
 
 ### Module responsibilities and lifecycle
 

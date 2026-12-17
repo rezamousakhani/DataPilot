@@ -48,12 +48,15 @@ __all__ = [
     "NUMERIC_AGGREGATES",
     "ORDERED_AGGREGATES",
     "describe_columns",
+    "output_columns_for_plan",
     "parse_iso_datetime",
     "validate_plan",
 ]
 
 #: Aggregates that require a numeric input column.
-NUMERIC_AGGREGATES = frozenset({"sum", "average", "median"})
+NUMERIC_AGGREGATES = frozenset(
+    {"sum", "average", "median", "stddev", "variance", "percentile"}
+)
 #: Aggregates that accept numeric or date input.
 ORDERED_AGGREGATES = frozenset({"min", "max"})
 
@@ -173,7 +176,24 @@ def validate_plan(plan: AnalysisPlan, columns: Sequence[ColumnInfo]) -> None:
 
 
 def _validate_metric_columns(plan: AnalysisPlan, lookup: dict[str, ColumnInfo]) -> None:
-    if plan.operation in COLUMN_REQUIRED_OPERATIONS and plan.column is not None:
+    if plan.operation == "correlation":
+        if plan.column is None or plan.second_column is None:
+            raise InvalidAnalysisPlanError(
+                "operation 'correlation' requires two numeric columns."
+            )
+        first = _require(
+            lookup, plan.column, where="operation 'correlation'"
+        )
+        second = _require(
+            lookup, plan.second_column, where="operation 'correlation'"
+        )
+        _require_kind(first, {"numeric"}, where="operation 'correlation'")
+        _require_kind(second, {"numeric"}, where="operation 'correlation'")
+        if first.name == second.name:
+            raise InvalidAnalysisPlanError(
+                "operation 'correlation' requires two different columns."
+            )
+    elif plan.operation in COLUMN_REQUIRED_OPERATIONS and plan.column is not None:
         column = _require(lookup, plan.column, where=f"operation '{plan.operation}'")
         _validate_aggregate_kind(
             column, plan.operation, where=f"operation '{plan.operation}'"
@@ -325,3 +345,95 @@ def _validate_filter_value(column: ColumnInfo, value) -> None:
             f"Column '{column.name}' is text but the filter compares it with a "
             f"{kind} value."
         )
+
+
+def _output_info(name: str, kind: ColumnKind) -> ColumnInfo:
+    dtype = {
+        "numeric": "float64",
+        "datetime": "datetime64[ns]",
+        "boolean": "boolean",
+        "string": "string",
+    }[kind]
+    return ColumnInfo(name=name, kind=kind, dtype=dtype)
+
+
+def output_columns_for_plan(
+    plan: AnalysisPlan,
+    input_columns: Sequence[ColumnInfo],
+) -> tuple[ColumnInfo, ...]:
+    """Return the exact ordered output schema of one validated plan.
+
+    The engine uses this schema both to validate later pipeline steps before
+    execution and to normalise an intermediate result before the next step.
+    """
+
+    lookup = _lookup(input_columns)
+    names = output_column_names(plan)
+    if plan.operation == "missing_values":
+        return tuple(
+            _output_info(name, kind)
+            for name, kind in zip(
+                names,
+                ("string", "numeric", "numeric", "numeric"),
+            )
+        )
+
+    if plan.operation in {
+        "count_rows",
+        "count_distinct",
+        "sum",
+        "average",
+        "median",
+        "stddev",
+        "variance",
+        "percentile",
+        "correlation",
+    }:
+        return (_output_info(names[0], "numeric"),)
+
+    if plan.operation in {"min", "max"}:
+        source = lookup[plan.column] if plan.column is not None else None
+        kind: ColumnKind = source.kind if source is not None else "numeric"
+        return (_output_info(names[0], kind),)
+
+    if plan.operation not in GROUPED_OPERATIONS:
+        raise InvalidAnalysisPlanError(
+            f"operation '{plan.operation}' has no output schema."
+        )
+
+    output: list[ColumnInfo] = []
+    for name in plan.group_by:
+        output.append(_output_info(name, lookup[name].kind))
+    if plan.date_grouping is not None:
+        output.append(
+            _output_info(
+                f"{plan.date_grouping.column}_{plan.date_grouping.granularity}",
+                "datetime",
+            )
+        )
+    for aggregation in plan.aggregations:
+        if aggregation.function in {"min", "max"}:
+            source = (
+                lookup[aggregation.column]
+                if aggregation.column is not None
+                else None
+            )
+            kind = source.kind if source is not None else "numeric"
+        else:
+            kind = "numeric"
+        output.append(
+            _output_info(
+                f"{aggregation.function}_{aggregation.column}"
+                if not (
+                    aggregation.function == "count"
+                    and aggregation.column is None
+                )
+                else "count",
+                kind,
+            )
+        )
+    if tuple(item.name for item in output) != names:
+        raise InvalidAnalysisPlanError(
+            "The analysis output schema could not be derived consistently."
+        )
+    return tuple(output)

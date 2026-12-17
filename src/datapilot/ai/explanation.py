@@ -500,11 +500,46 @@ def _row_count(count: int) -> str:
 def _count_statement(field: str, result: AnalysisResult) -> str:
     source = result.source_row_count
     matched = result.matched_row_count
+    input_source = result.input_source
 
     if field == "source_row_count":
+        if input_source != "dataset":
+            return (
+                f"The input from step '{input_source}' contains "
+                f"{_row_count(source)}."
+            )
         return f"The stored dataset contains {_row_count(source)}."
 
     if field == "matched_row_count":
+        if input_source != "dataset":
+            if not result.filters_applied:
+                if source == 1:
+                    return (
+                        f"The only row from step '{input_source}' was included."
+                    )
+                return (
+                    f"All {source} rows from step '{input_source}' were "
+                    "included."
+                )
+            if matched == 0:
+                return (
+                    f"No rows from step '{input_source}' matched the filters; "
+                    f"that input contains {_row_count(source)}."
+                )
+            if matched == source:
+                if source == 1:
+                    return (
+                        f"The only row from step '{input_source}' matched the "
+                        "filters."
+                    )
+                return (
+                    f"All {source} rows from step '{input_source}' matched the "
+                    "filters."
+                )
+            return (
+                f"{matched} of {source} rows from step '{input_source}' "
+                "matched the filters."
+            )
         if not result.filters_applied:
             if source == 1:
                 return "The only stored row was included."
@@ -620,13 +655,103 @@ def _fallback_text(result: AnalysisResult) -> str:
     No values, no group labels, no limitations, and no suggestion that a model
     wrote anything. Empty detection keys on ``matched_row_count``, because
     ``result_row_count`` is non-zero for aggregates and ``missing_values`` even
-    when nothing matched.
+    when nothing matched. A pipeline projection labels its intermediate input
+    explicitly so an intermediate row count is never described as the stored
+    dataset size.
     """
 
     source = result.source_row_count
     matched = result.matched_row_count
     shown = result.result_row_count
     truncated = result.execution.truncated
+
+    if result.input_source != "dataset":
+        step = f"step '{result.input_source}'"
+        dataset_note = (
+            f" The stored dataset contains "
+            f"{_row_count(result.dataset_row_count)}."
+            if result.dataset_row_count is not None
+            else ""
+        )
+        if matched == 0:
+            return (
+                f"No rows matched the analysis. The input from {step} contains "
+                f"{_row_count(source)}.{dataset_note}"
+            )
+
+        single = matched == source == 1
+        scope_mid = (
+            f"the single input row from {step}"
+            if single
+            else (
+                f"all {source} input rows from {step}"
+                if matched == source
+                else f"{matched} of {source} input rows from {step}"
+            )
+        )
+        if single:
+            scope_sentence, scope_verb = (
+                f"The single input row from {step}",
+                "was",
+            )
+        elif matched == source:
+            scope_sentence, scope_verb = (
+                f"All {source} input rows from {step}",
+                "were",
+            )
+        else:
+            scope_sentence, scope_verb = (
+                f"{matched} of {source} input rows from {step}",
+                "were",
+            )
+
+        if result.operation == "missing_values":
+            if truncated:
+                if shown == 1:
+                    return (
+                        f"Null counts were produced for the first column over "
+                        f"{scope_mid}; the total number of columns is not "
+                        f"known.{dataset_note}"
+                    )
+                return (
+                    f"Null counts were produced for the first {shown} columns "
+                    f"over {scope_mid}; the total number of columns is not "
+                    f"known.{dataset_note}"
+                )
+            if shown == 1:
+                return (
+                    f"Null counts were produced for a single column over "
+                    f"{scope_mid}.{dataset_note}"
+                )
+            return (
+                f"Null counts were produced for {shown} columns over "
+                f"{scope_mid}.{dataset_note}"
+            )
+
+        if result.operation in _GROUPED_OPERATIONS:
+            if truncated:
+                if shown == 1:
+                    return (
+                        f"{scope_sentence} {scope_verb} grouped; the first "
+                        f"group is shown and the total is not known."
+                        f"{dataset_note}"
+                    )
+                return (
+                    f"{scope_sentence} {scope_verb} grouped; the first {shown} "
+                    f"groups are shown and the total is not known."
+                    f"{dataset_note}"
+                )
+            if shown == 1:
+                return (
+                    f"{scope_sentence} {scope_verb} grouped into a single "
+                    f"group.{dataset_note}"
+                )
+            return (
+                f"{scope_sentence} {scope_verb} grouped into {shown} groups."
+                f"{dataset_note}"
+            )
+
+        return f"The analysis was computed over {scope_mid}.{dataset_note}"
 
     if matched == 0:
         return (

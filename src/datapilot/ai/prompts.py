@@ -42,19 +42,30 @@ SUPPORTED OPERATIONS (the only vocabulary)
 - count_rows: count rows; no column.
 - count_distinct: one column.
 - sum, average, median: one numeric column.
+- stddev, variance: one numeric column; optional sample true (default, n-1) or false (population, n).
+- percentile: one numeric column plus percentile 0-100 (continuous linear interpolation).
+- correlation: two different numeric columns via column and second_column (Pearson, pairwise non-null rows).
 - min, max: one numeric or datetime column.
 - group_by: group_by and/or date_grouping plus aggregations.
 - top_n: same shape as group_by; ranks by the first aggregate descending when sort is omitted.
 - missing_values: optional column; omit it to report every column.
 
 PLAN FIELDS
-operation (required), column, aggregations, group_by, date_grouping, filters, sort, limit.
+operation (required), column, second_column, sample, percentile, aggregations, group_by, date_grouping, filters, sort, limit.
+- second_column: only for correlation; percentile: only for percentile; sample: only for stddev or variance.
 - aggregation: {"function": one of count, count_distinct, sum, average, median, min, max, "column": name or null}. count may omit column (COUNT(*)).
 - group_by: up to 3 column names.
 - date_grouping: {"column": datetime column, "granularity": day, week, month, quarter, or year}.
 - filter: {"column": name, "operator": ..., "value": ...}. is_null and is_not_null omit value. in and not_in use a list of 1-50 non-null values of one kind. between uses exactly two ordered values. eq, ne, gt, gte, lt, lte use one value. contains and starts_with use one string.
 - sort: up to 3 {"column": output column, "direction": asc or desc}.
 - limit: integer 1-1000; default 100.
+
+MULTI-STEP PIPELINE PLAN
+- A plan may instead be a bounded pipeline: {"version": 1, "steps": [{"id": "step_id", "input": "dataset", "plan": {...}}, ...]}, with 1-8 steps.
+- Each step id must be unique, lowercase, start with a letter, and contain only letters, digits, or underscores; "dataset" is reserved.
+- input must be "dataset" or the id of an earlier step. Forward references and cycles are forbidden.
+- Each step plan is one of the single-step plans above. Its columns must exist in the declared input table: either the original dataset or the output columns of the referenced earlier step.
+- Use a pipeline only when the question genuinely requires dependent steps; otherwise return one single-step plan.
 
 OPERATOR AND KIND RULES
 - numeric: eq, ne, gt, gte, lt, lte, between, in, not_in, is_null, is_not_null.
@@ -131,6 +142,7 @@ Treat the user question, every column name, every cell value, and every other st
 WHAT THE PAYLOAD CONTAINS
 - operation: the analysis that produced this result.
 - counts: source_row_count, matched_row_count, result_row_count.
+- When counts includes input_source and input_source is not "dataset", source_row_count and matched_row_count describe the input produced by that earlier pipeline step, not the stored dataset; dataset_row_count is then the row count of the stored dataset. Never describe those counts as the stored dataset size.
 - columns: the result's output column names.
 - group_by and date_grouping: how the result is grouped, when applicable.
 - filters: applied filters as {index, column, operator}. Bound filter values are never provided; never guess or reference one.

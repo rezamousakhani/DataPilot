@@ -13,6 +13,7 @@ from fastapi import APIRouter, Request
 from datapilot.ai.explanation_service import ExplanationService
 from datapilot.ai.planning import PlanningService
 from datapilot.analysis.engine import AnalysisEngine
+from datapilot.analysis.pipeline import AnalysisPipeline
 from datapilot.analysis.results import AnalysisResult
 from datapilot.core.errors import (
     AIDisabledError,
@@ -97,21 +98,33 @@ async def ask_dataset(
         return AskUnsupported(status="unsupported", reason_code=envelope.reason_code)
 
     try:
-        result: AnalysisResult = await asyncio.to_thread(
-            engine.execute, dataset_id, frame, envelope.plan
-        )
+        if isinstance(envelope.plan, AnalysisPipeline):
+            pipeline_result = await asyncio.to_thread(
+                engine.execute_pipeline, dataset_id, frame, envelope.plan
+            )
+            result: AnalysisResult = pipeline_result.final_analysis_result(
+                dataset_id
+            )
+            final_plan = envelope.plan.steps[-1].plan
+            plan_summary = AskPlan.from_pipeline(envelope.plan)
+        else:
+            result = await asyncio.to_thread(
+                engine.execute, dataset_id, frame, envelope.plan
+            )
+            final_plan = envelope.plan
+            plan_summary = AskPlan.from_plan(envelope.plan)
     except DataPilotError:
         raise
     except Exception:
         # Preserve the API error shape without exposing unexpected engine details.
         raise AnalysisExecutionError("The analysis could not be completed.") from None
     explanation = await asyncio.to_thread(
-        explaining.explain, body.question, envelope.plan, result
+        explaining.explain, body.question, final_plan, result
     )
 
     return AskAnswered(
         status="answered",
-        plan=AskPlan.from_plan(envelope.plan),
+        plan=plan_summary,
         analysis=AskAnalysis.from_result(result),
         explanation=explanation,
     )

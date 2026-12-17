@@ -312,3 +312,146 @@ def test_registered_handler_discards_input_and_msg_and_caps_issues(
     first = parsed["issues"][0]
     assert first["location"] == ["body", "<redacted>", 0]
     assert all(set(issue) == {"location", "type"} for issue in parsed["issues"])
+
+
+# ==========================================================================
+# Nested pipeline validation locations
+# ==========================================================================
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "steps",
+        "id",
+        "input",
+        "plan",
+        "version",
+        "second_column",
+        "sample",
+        "percentile",
+    ],
+)
+def test_pipeline_schema_field_names_are_safe_location_parts(part: str) -> None:
+    issue = _sanitized_issue({"loc": ["body", part], "type": "value_error"})
+
+    assert issue["location"] == ["body", part]
+
+
+def test_nested_pipeline_validation_errors_keep_structural_locations(
+    tmp_path: Path,
+) -> None:
+    with _client(tmp_path) as client:
+        dataset_id = _upload(client)
+        response = client.post(
+            f"/datasets/{dataset_id}/analysis/pipeline",
+            json={
+                "version": 1,
+                "steps": [
+                    {
+                        "id": "step_one",
+                        "input": "dataset",
+                        "plan": {
+                            "operation": "percentile",
+                            "column": "amount",
+                            "percentile": 100.1,
+                        },
+                    }
+                ],
+            },
+        )
+
+    body = _assert_sanitized(response)
+    assert any(
+        issue["location"] == ["body", "steps", 0, "plan"]
+        and issue["type"] == "value_error"
+        for issue in body["issues"]
+    )
+
+
+def test_nested_pipeline_plan_operation_location_is_structural(
+    tmp_path: Path,
+) -> None:
+    with _client(tmp_path) as client:
+        dataset_id = _upload(client)
+        response = client.post(
+            f"/datasets/{dataset_id}/analysis/pipeline",
+            json={
+                "version": 1,
+                "steps": [
+                    {
+                        "id": "step_one",
+                        "input": "dataset",
+                        "plan": {"operation": "drop_everything"},
+                    }
+                ],
+            },
+        )
+
+    body = _assert_sanitized(response)
+    assert any(
+        issue["location"] == ["body", "steps", 0, "plan", "operation"]
+        and issue["type"] == "literal_error"
+        for issue in body["issues"]
+    )
+
+
+def test_nested_pipeline_extra_keys_are_redacted(tmp_path: Path) -> None:
+    with _client(tmp_path) as client:
+        dataset_id = _upload(client)
+        response = client.post(
+            f"/datasets/{dataset_id}/analysis/pipeline",
+            json={
+                "version": 1,
+                "steps": [
+                    {
+                        "id": "step_one",
+                        "input": "dataset",
+                        "plan": {
+                            "operation": "count_rows",
+                            SENTINEL: SENTINEL,
+                        },
+                        SENTINEL: SENTINEL,
+                    }
+                ],
+            },
+        )
+
+    body = _assert_sanitized(response)
+    assert any(
+        issue["location"] == ["body", "steps", 0, "plan", "<redacted>"]
+        and issue["type"] == "extra_forbidden"
+        for issue in body["issues"]
+    )
+    assert any(
+        issue["location"] == ["body", "steps", 0, "<redacted>"]
+        and issue["type"] == "extra_forbidden"
+        for issue in body["issues"]
+    )
+
+
+def test_nested_pipeline_invalid_step_id_reports_the_id_field(
+    tmp_path: Path,
+) -> None:
+    with _client(tmp_path) as client:
+        dataset_id = _upload(client)
+        response = client.post(
+            f"/datasets/{dataset_id}/analysis/pipeline",
+            json={
+                "version": 1,
+                "steps": [
+                    {
+                        "id": "NOT VALID",
+                        "input": "dataset",
+                        "plan": {"operation": "count_rows"},
+                    }
+                ],
+            },
+        )
+
+    body = _assert_sanitized(response)
+    assert any(
+        issue["location"] == ["body", "steps", 0, "id"]
+        and issue["type"] == "string_pattern_mismatch"
+        for issue in body["issues"]
+    )

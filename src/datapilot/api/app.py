@@ -53,6 +53,14 @@ _SAFE_LOCATION_PARTS = frozenset(
         "direction",
         "file",
         "dataset_id",
+        "steps",
+        "id",
+        "input",
+        "plan",
+        "version",
+        "second_column",
+        "sample",
+        "percentile",
     }
 )
 #: Error codes this project's models can actually emit under Pydantic 2.14.

@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from datapilot.analysis.pipeline import AnalysisPipeline
 from datapilot.analysis.plan import AnalysisPlan
 
 UnsupportedReason = Literal[
@@ -28,7 +29,7 @@ class PlannedEnvelope(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     status: Literal["planned"]
-    plan: AnalysisPlan
+    plan: AnalysisPlan | AnalysisPipeline
 
 
 class UnsupportedEnvelope(BaseModel):

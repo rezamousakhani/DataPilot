@@ -20,6 +20,7 @@ from datapilot.ai.explanation_context import (
 )
 from datapilot.ai.explanation import explain, validate_claims
 from datapilot.analysis.engine import AnalysisEngine
+from datapilot.analysis.pipeline import AnalysisPipeline, PipelineStep
 from datapilot.analysis.plan import MAX_RESULT_ROWS, AnalysisPlan
 from datapilot.analysis.results import AnalysisResult
 from datapilot.core.settings import Settings
@@ -607,3 +608,62 @@ def test_byte_exhaustion_without_rows_has_the_correct_omission_reason() -> None:
     assert payload["omission_reason"] == OMISSION_BYTE_LIMIT
     assert context_size_bytes(payload) == budget
 
+
+
+# ---------------------------------------------------------------------------
+# pipeline input provenance
+# ---------------------------------------------------------------------------
+
+
+def test_pipeline_payload_labels_intermediate_input_counts() -> None:
+    result = AnalysisEngine(Settings()).execute_pipeline(
+        "ds",
+        FRAME,
+        AnalysisPipeline(
+            steps=[
+                PipelineStep(
+                    id="grouped",
+                    input="dataset",
+                    plan=AnalysisPlan(
+                        operation="group_by",
+                        group_by=["region"],
+                        aggregations=[
+                            {"function": "sum", "column": "amount"}
+                        ],
+                    ),
+                ),
+                PipelineStep(
+                    id="median",
+                    input="grouped",
+                    plan=AnalysisPlan(
+                        operation="percentile",
+                        column="sum_amount",
+                        percentile=50.0,
+                    ),
+                ),
+            ]
+        ),
+    ).final_analysis_result("ds")
+
+    payload = build(result)
+
+    assert payload["operation"] == "percentile"
+    assert payload["counts"] == {
+        "source_row_count": 3,
+        "matched_row_count": 3,
+        "result_row_count": 1,
+        "input_source": "grouped",
+        "dataset_row_count": 6,
+    }
+
+
+def test_single_step_payload_counts_keep_the_existing_shape() -> None:
+    payload = build(grouped())
+
+    assert payload["counts"] == {
+        "source_row_count": 6,
+        "matched_row_count": 6,
+        "result_row_count": 3,
+    }
+    assert "input_source" not in payload["counts"]
+    assert "dataset_row_count" not in payload["counts"]
