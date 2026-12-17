@@ -881,6 +881,54 @@ class PreparationApplyResult:
 
 
 @dataclass(frozen=True, slots=True)
+class PreparationProposal:
+    """One AI preparation proposal: a strict plan or an explicit refusal."""
+
+    status: str
+    plan: dict[str, Any] | None = None
+    reason_code: str | None = None
+
+    @classmethod
+    def from_payload(cls, payload: object) -> "PreparationProposal":
+        if not isinstance(payload, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="preparation proposal is not an object",
+            )
+        status = _required_text(payload, "status")
+        if status == "unsupported":
+            reason = _required_text(payload, "reason_code")
+            if reason not in UNSUPPORTED_REASONS:
+                raise FrontendError(
+                    ErrorKind.INVALID_RESPONSE,
+                    detail="unsupported reason is not one the frontend knows",
+                )
+            return cls(status=status, reason_code=reason)
+        if status != "planned":
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="preparation proposal status is invalid",
+            )
+        plan = payload.get("plan")
+        if not isinstance(plan, dict):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="preparation proposal plan is missing",
+            )
+        operations = plan.get("operations")
+        if (
+            not isinstance(operations, list)
+            or not operations
+            or any(not isinstance(operation, dict) for operation in operations)
+        ):
+            raise FrontendError(
+                ErrorKind.INVALID_RESPONSE,
+                detail="preparation proposal operations are invalid",
+            )
+        return cls(status=status, plan=dict(plan))
+
+
+@dataclass(frozen=True, slots=True)
 class DatasetVersion:
     """One entry in a dataset's version chain."""
 
@@ -1864,6 +1912,31 @@ class ApiClient:
             "GET", f"/datasets/{quote(dataset_id, safe='')}/quality"
         )
         return QualityReport.from_payload(payload)
+
+    def plan_preparation(
+        self,
+        dataset_id: str,
+        question: str,
+        *,
+        current_plan: Mapping[str, Any] | None = None,
+    ) -> PreparationProposal:
+        """Ask the backend to propose a strict preparation plan without applying it."""
+
+        if not isinstance(dataset_id, str) or not dataset_id:
+            raise ValueError("dataset_id must be a non-empty string")
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("question must be a non-empty string")
+        body: dict[str, Any] = {"question": question}
+        if current_plan is not None:
+            if not isinstance(current_plan, Mapping) or not current_plan:
+                raise ValueError("current_plan must be a non-empty mapping")
+            body["current_plan"] = dict(current_plan)
+        payload = self._request_json(
+            "POST",
+            f"/datasets/{quote(dataset_id, safe='')}/preparations/plan",
+            json=body,
+        )
+        return PreparationProposal.from_payload(payload)
 
     def preview_preparation(
         self,

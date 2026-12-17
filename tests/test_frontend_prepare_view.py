@@ -31,6 +31,7 @@ from frontend.api_client import (
     PreparationApplyResult,
     PreparationEffect,
     PreparationPreview,
+    PreparationProposal,
     PreviewDimensions,
     QualityReport,
     QualityWarning,
@@ -224,6 +225,7 @@ class _FakeClient:
         self.apply_calls: list[tuple[str, str, dict[str, Any]]] = []
         self.metadata_calls: list[str] = []
         self.versions_calls: list[str] = []
+        self.proposal_calls: list[tuple[str, str, dict[str, Any] | None]] = []
         self.closed = False
 
         self.quality_error: FrontendError | None = None
@@ -232,6 +234,14 @@ class _FakeClient:
         self.versions_error: FrontendError | None = None
         self.apply_result = _apply_result(created=True)
         self.versions_result = _versions()
+        self.proposal_result = PreparationProposal(
+            status="planned",
+            plan={
+                "version": 1,
+                "operations": [{"kind": "drop_duplicates", "columns": None}],
+            },
+        )
+        self.proposal_error: FrontendError | None = None
         self.validation_results: list[bool] = []
         self.validation_calls: list[tuple[str, dict[str, Any]]] = []
 
@@ -250,6 +260,18 @@ class _FakeClient:
     def get_schema(self, dataset_id: str) -> DatasetSchema:
         self.schema_calls.append(dataset_id)
         return _schema()
+
+    def plan_preparation(
+        self,
+        dataset_id: str,
+        question: str,
+        *,
+        current_plan: dict[str, Any] | None = None,
+    ) -> PreparationProposal:
+        self.proposal_calls.append((dataset_id, question, current_plan))
+        if self.proposal_error is not None:
+            raise self.proposal_error
+        return self.proposal_result
 
     def preview_preparation(
         self, dataset_id: str, plan: dict[str, Any], *, limit: int
@@ -1161,3 +1183,127 @@ def test_sample_named_dataset_without_lineage_is_not_tagged(
     assert state_module.active_sample_id(DERIVED_ID, app.session_state) is None
     assert state_module.sample_guidance(DERIVED_ID, app.session_state) is None
     assert client.validation_calls == []
+
+
+# ---------------------------------------------------------------------------
+# AI preparation proposals and operation editing
+# ---------------------------------------------------------------------------
+
+
+def _propose(app, question: str, label: str = "Propose plan with AI"):
+    app = _widget(app.text_area, view._AI_QUESTION_KEY).set_value(question).run()
+    return _button(app, label).click().run()
+
+
+def test_ai_proposal_is_displayed_without_preview_or_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    app = _render(client, monkeypatch)
+
+    app = _propose(app, "Remove duplicate rows")
+
+    assert list(app.exception) == []
+    assert len(client.proposal_calls) == 1
+    assert client.proposal_calls[0] == (
+        DATASET_ID,
+        "Remove duplicate rows",
+        None,
+    )
+    assert any(
+        "Drop duplicate rows" in item.value for item in app.markdown
+    )
+    assert app.session_state[state_module.PREPARE_PLAN] == []
+    assert client.preview_calls == []
+    assert client.apply_calls == []
+    assert app.session_state[state_module.PREPARE_STATUS] == "idle"
+
+
+def test_using_an_ai_proposal_only_edits_the_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    app = _propose(_render(client, monkeypatch), "Remove duplicate rows")
+
+    _button(app, "Use proposal in plan").click().run()
+
+    assert app.session_state[state_module.PREPARE_PLAN] == [
+        {"kind": "drop_duplicates", "columns": None}
+    ]
+    assert client.preview_calls == []
+    assert client.apply_calls == []
+    assert app.session_state[state_module.PREPARE_STATUS] == "idle"
+
+
+def test_refining_sends_the_current_plan_and_preserves_it_until_adopted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    draft = [{"kind": "drop_missing", "how": "any", "columns": None}]
+    app = _render(client, monkeypatch, plan=draft)
+
+    app = _propose(app, "Also trim text", "Refine current plan")
+
+    assert list(app.exception) == []
+    sent = client.proposal_calls[0][2]
+    assert sent is not None
+    assert sent["operations"][0]["kind"] == "drop_missing"
+    assert app.session_state[state_module.PREPARE_PLAN] == draft
+    assert client.apply_calls == []
+
+
+def test_unsupported_ai_proposal_does_not_change_the_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    client.proposal_result = PreparationProposal(
+        status="unsupported", reason_code="ambiguous_question"
+    )
+    app = _render(client, monkeypatch, plan=[{"kind": "drop_duplicates"}])
+
+    app = _propose(app, "Make it cleaner")
+
+    assert app.session_state[state_module.PREPARE_PLAN] == [
+        {"kind": "drop_duplicates"}
+    ]
+    assert any("ambiguous" in item.value.lower() for item in app.warning)
+    assert client.preview_calls == []
+    assert client.apply_calls == []
+
+
+def test_existing_operation_parameters_can_be_edited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    app = _render(
+        client,
+        monkeypatch,
+        plan=[{"kind": "drop_duplicates", "columns": ["region"]}],
+    )
+
+    _button(app, "Edit").click().run()
+    _widget(app.multiselect, "dp.prepare_edit.0.dup").set_value(["score"]).run()
+    app = _button(app, "Save changes").click().run()
+
+    assert list(app.exception) == []
+    assert app.session_state[state_module.PREPARE_PLAN] == [
+        {"kind": "drop_duplicates", "columns": ["score"]}
+    ]
+    assert client.preview_calls == []
+    assert client.apply_calls == []
+
+
+def test_opening_an_edit_form_ignores_stale_widget_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    app = _render(
+        client,
+        monkeypatch,
+        plan=[{"kind": "drop_duplicates", "columns": ["region"]}],
+    )
+    app.session_state["dp.prepare_edit.0.dup"] = ["stale"]
+
+    app = _button(app, "Edit").click().run()
+
+    assert _widget(app.multiselect, "dp.prepare_edit.0.dup").value == ["region"]

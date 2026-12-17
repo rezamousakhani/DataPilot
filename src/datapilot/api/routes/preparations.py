@@ -11,16 +11,22 @@ result. It writes nothing, creates no derived dataset, and leaves the stored
 source and the analysis history untouched.
 """
 
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response
 
-from datapilot.core.errors import DatasetStorageError
+from datapilot.ai.preparation_planning import PreparationPlanningService
+from datapilot.core.errors import AIDisabledError, DatasetStorageError
 from datapilot.data.ingestion import json_safe_value
 from datapilot.data.profiling import describe_columns
 from datapilot.data.session_store import DatasetSessionStore, PreparationEffectMetadata
 from datapilot.preparation import PreparationPlan, execute_plan, plan_hash
 from datapilot.schemas.datasets import ColumnSchema
+from datapilot.schemas.preparation_planning import (
+    PreparationPlanEnvelope,
+    PreparationPlanningRequest,
+)
 from datapilot.schemas.preparations import (
     DatasetVersion,
     DatasetVersionsResponse,
@@ -44,6 +50,37 @@ PREVIEW_DEFAULT_LIMIT = 20
 
 def _store(request: Request) -> DatasetSessionStore:
     return request.app.state.dataset_store
+
+
+def _planning(request: Request) -> PreparationPlanningService:
+    service = getattr(request.app.state, "preparation_planning_service", None)
+    if service is None:
+        raise AIDisabledError("The AI planning service is disabled.")
+    return service
+
+
+@router.post(
+    "/{dataset_id}/preparations/plan",
+    response_model=PreparationPlanEnvelope,
+)
+async def plan_preparation(
+    request: Request,
+    dataset_id: str,
+    body: PreparationPlanningRequest,
+) -> PreparationPlanEnvelope:
+    """Return one dataset-validated preparation plan or a bounded refusal.
+
+    This endpoint only plans: it never previews, applies, or mutates data.
+    """
+
+    service = _planning(request)
+    frame = await asyncio.to_thread(_store(request).load_dataset, dataset_id)
+    return await asyncio.to_thread(
+        service.plan,
+        frame,
+        body.question,
+        current_plan=body.current_plan,
+    )
 
 
 @router.post(

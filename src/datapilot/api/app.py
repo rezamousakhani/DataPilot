@@ -15,6 +15,7 @@ from datapilot.ai.conversation import ConversationStore
 from datapilot.ai.explanation_service import ExplanationService
 from datapilot.ai.openai_provider import OpenAICompatibleProvider
 from datapilot.ai.planning import PlanningService
+from datapilot.ai.preparation_planning import PreparationPlanningService
 from datapilot.analysis.engine import AnalysisEngine
 from datapilot.api.health import router as health_router
 from datapilot.api.middleware import RequestBodyLimitMiddleware
@@ -197,6 +198,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 _app.state.explanation_service = ExplanationService(
                     current, provider, slots=slots
                 )
+                _app.state.preparation_planning_service = (
+                    PreparationPlanningService(current, provider, slots=slots)
+                )
             except Exception:
                 _close_provider()
                 logger.error("AI planning provider could not be initialized.")
@@ -206,6 +210,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             _app.state.planning_service = None
             _app.state.explanation_service = None
+            _app.state.preparation_planning_service = None
 
         try:
             try:
@@ -250,6 +255,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.conversation_store = conversation_store
     app.state.planning_service = None
     app.state.explanation_service = None
+    app.state.preparation_planning_service = None
 
     @app.exception_handler(RequestValidationError)
     async def handle_request_validation_error(

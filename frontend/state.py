@@ -57,6 +57,12 @@ PREPARE_RESULT = f"{STATE_PREFIX}prepare_result"
 #: The safe message for the last failed apply, kept across the rerun that
 #: renders the attempt's recovery controls.
 PREPARE_ERROR = f"{STATE_PREFIX}prepare_error"
+#: The latest AI preparation proposal for the active dataset (never auto-applied).
+PREPARE_AI_PROPOSAL = f"{STATE_PREFIX}prepare_ai_proposal"
+#: The safe message from the last AI preparation proposal failure/refusal.
+PREPARE_AI_ERROR = f"{STATE_PREFIX}prepare_ai_error"
+#: Which existing operation is open in the edit form, or None.
+PREPARE_EDIT_INDEX = f"{STATE_PREFIX}prepare_edit_index"
 #: The version chain fetched for the active dataset, tagged with its id.
 PREPARE_VERSIONS = f"{STATE_PREFIX}prepare_versions"
 #: The version selected in the history selector. A widget key, so it stays out
@@ -114,6 +120,9 @@ DEFAULTS: dict[str, Any] = {
     PREPARE_STATUS: "idle",
     PREPARE_RESULT: None,
     PREPARE_ERROR: None,
+    PREPARE_AI_PROPOSAL: None,
+    PREPARE_AI_ERROR: None,
+    PREPARE_EDIT_INDEX: None,
     PREPARE_VERSIONS: None,
     PREPARE_VERSION_CHOICE: None,
     # Mirrors ``api_client.PREVIEW_DEFAULT_LIMIT``; a test keeps them equal.
@@ -149,6 +158,9 @@ ACTIVE_DATASET_KEYS: tuple[str, ...] = (
     PREPARE_STATUS,
     PREPARE_RESULT,
     PREPARE_ERROR,
+    PREPARE_AI_PROPOSAL,
+    PREPARE_AI_ERROR,
+    PREPARE_EDIT_INDEX,
     PREPARE_VERSIONS,
     ACTIVE_SAMPLE,
     SAMPLE_GUIDANCE,

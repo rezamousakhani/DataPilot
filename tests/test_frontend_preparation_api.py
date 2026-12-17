@@ -569,3 +569,82 @@ def test_get_dataset_metadata_rejects_a_mismatched_identifier() -> None:
 
     assert excinfo.value.kind is ErrorKind.INVALID_RESPONSE
     assert excinfo.value.detail == "metadata dataset id does not match the request"
+
+
+# ---------------------------------------------------------------------------
+# AI preparation planning
+# ---------------------------------------------------------------------------
+
+
+def test_plan_preparation_posts_question_and_optional_current_plan() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["method"] = request.method
+        captured["path"] = request.url.path
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "status": "planned",
+                "plan": {
+                    "version": 1,
+                    "operations": [{"kind": "drop_duplicates", "columns": None}],
+                },
+            },
+        )
+
+    draft = {
+        "version": 1,
+        "operations": [{"kind": "drop_duplicates", "columns": ["region"]}],
+    }
+    with _client(handler) as client:
+        proposal = client.plan_preparation(
+            DATASET_ID, "Remove duplicates", current_plan=draft
+        )
+
+    assert captured["method"] == "POST"
+    assert captured["path"] == f"/datasets/{DATASET_ID}/preparations/plan"
+    assert captured["body"] == {"question": "Remove duplicates", "current_plan": draft}
+    assert proposal.status == "planned"
+    assert proposal.plan is not None
+    assert proposal.plan["operations"] == [
+        {"kind": "drop_duplicates", "columns": None}
+    ]
+    assert proposal.reason_code is None
+
+
+def test_plan_preparation_parses_unsupported_envelope() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"status": "unsupported", "reason_code": "ambiguous_question"},
+        )
+
+    with _client(handler) as client:
+        proposal = client.plan_preparation(DATASET_ID, "Make it cleaner")
+
+    assert proposal.status == "unsupported"
+    assert proposal.reason_code == "ambiguous_question"
+    assert proposal.plan is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        {"status": "unknown"},
+        {"status": "unsupported", "reason_code": "not-a-code"},
+        {"status": "planned"},
+        {"status": "planned", "plan": {"operations": []}},
+    ],
+)
+def test_plan_preparation_rejects_malformed_envelopes(payload: object) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    with _client(handler) as client:
+        with pytest.raises(FrontendError) as excinfo:
+            client.plan_preparation(DATASET_ID, "Remove duplicates")
+
+    assert excinfo.value.kind is ErrorKind.INVALID_RESPONSE

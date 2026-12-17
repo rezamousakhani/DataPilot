@@ -27,7 +27,7 @@ and talks to the backend over HTTP.
 | **Contextual follow-ups** | Bounded, dataset-scoped conversation turns let follow-up questions refer to earlier questions on the same dataset. Every new plan is re-validated; switching datasets or versions starts fresh, and context can be cleared without touching History. |
 | **Data Explorer** | Column schema with analysis kinds and a bounded preview of the stored snapshot. |
 | **Data quality** | Missing values, duplicates, numeric summaries, categorical top values, interquartile outliers, and a bounded correlation matrix — all from one profiling pass. |
-| **Preparation & versioning** | Seven declarative operations, preview-first, explicit confirmation before Apply, idempotent operation IDs, copy-on-write immutable versions, and version history. |
+| **Preparation & versioning** | Seven declarative operations with optional AI proposals, editable plans, preview-first Apply, idempotent operation IDs, copy-on-write immutable versions, and version history. |
 | **Downloads** | Analysis results as CSV (built from the verified rows already returned) and dataset snapshots as CSV or XLSX. |
 | **Session history** | Answered AI analyses are recorded in the browser session and can be revisited without re-running the model. |
 
@@ -223,6 +223,7 @@ failure modes, and invariants.
 | `GET` | `/datasets/{id}/profile` | Full profiling response |
 | `GET` | `/datasets/{id}/quality` | Bounded aggregate quality report |
 | `GET` | `/datasets/{id}/export?format=csv\|xlsx` | Download the stored snapshot (CSV/XLSX) |
+| `POST` | `/datasets/{id}/preparations/plan` | Propose a validated preparation plan (AI only, never applies) |
 | `POST` | `/datasets/{id}/preparations/preview?limit=20` | Preview a preparation plan (read-only) |
 | `POST` | `/datasets/{id}/preparations/apply` | Store a plan as a new version (idempotent) |
 | `GET` | `/datasets/{id}/versions` | Ancestor version chain, oldest first |
@@ -261,6 +262,13 @@ characters per text value. Preview and Apply use the same engine. `operation_id`
 is 8–64 characters from `[A-Za-z0-9_-]`; replaying the same plan under the same
 id returns the original version with HTTP 200 and `created: false`; conflicts
 return `409 preparation_conflict`.
+
+The AI endpoint `/datasets/{id}/preparations/plan` turns a natural-language
+request into the same strict plan vocabulary. It may receive an optional
+`current_plan` draft for refinement; the returned plan is validated against
+the dataset before it is returned. AI output is never executed: the Prepare page
+keeps proposals separate from the editable plan, and data changes only after a
+user adopts a proposal, previews it, and explicitly confirms Apply.
 
 ### Analysis operations
 
